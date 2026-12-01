@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.2.0 (sin publicar)
+## v0.2.0 (2026-12-01)
 
 Probada contra el ambiente de pruebas del SRI el 2026-12-01: autorizó factura con varias tarifas y propina, notas de crédito con `ExactVAT` (±1 centavo), nota de débito, liquidación de compra, guía de remisión y retenciones con dos sustentos y con pago al exterior.
 

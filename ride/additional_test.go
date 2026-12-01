@@ -79,7 +79,7 @@ func TestLongAdditionalValueIsPrintedWhole(t *testing.T) {
 }
 
 func TestAdditionalBlockHelperEmpty(t *testing.T) {
-	assert.Empty(t, additionalInfoRows(nil))
+	assert.Empty(t, additionalInfoRows(newMetrics(), nil))
 }
 
 func authorizedBytes(t *testing.T, key string, bare []byte) []byte {

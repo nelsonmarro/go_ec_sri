@@ -60,7 +60,7 @@ func validCalendarDate(t time.Time) bool {
 
 // maxTermDays is the most days of a payment term the schemas take (plazo has
 // 14 digits).
-const maxTermDays = 99999999999999
+const maxTermDays int64 = 99999999999999
 
 // paddedSequential completes a sequential of up to 9 digits with zeros.
 func paddedSequential(s string) string {
@@ -161,11 +161,15 @@ func (p Party) validate(v *validation, prefix, refuseFinalConsumer string) {
 	default:
 		v.add(prefix+".id_type", CodePartyIDTypeInvalid)
 	}
-	if normalizeText(p.Name) == "" {
-		v.add(prefix+".name", CodePartyNameRequired)
-	}
-	if textTooLong(p.Name, MaxTextLen) {
-		v.add(prefix+".name", CodeTextTooLong)
+	// A final consumer's name is never printed (the XML says CONSUMIDOR
+	// FINAL), so it is neither required nor measured.
+	if p.IDType != IDFinalConsumer {
+		if normalizeText(p.Name) == "" {
+			v.add(prefix+".name", CodePartyNameRequired)
+		}
+		if textTooLong(p.Name, MaxTextLen) {
+			v.add(prefix+".name", CodeTextTooLong)
+		}
 	}
 	if textTooLong(p.Address, MaxTextLen) {
 		v.add(prefix+".address", CodeTextTooLong)
@@ -175,11 +179,14 @@ func (p Party) validate(v *validation, prefix, refuseFinalConsumer string) {
 	}
 }
 
-// validateLines checks the items of an invoice or credit note, and that
-// their computed base (the total of the subtotals) is above zero. The
-// total_zero check is skipped when an item already has an amount problem
-// (negative, or a discount above its value), so one cause is reported once.
-func validateLines(v *validation, lines []Line, totals Totals) {
+// validateLines checks the items of an invoice, credit note or purchase
+// settlement, and that their computed base (the total of the subtotals) is
+// above zero. allowOtherTaxes says whether the document prints ICE and IRBPNR
+// (invoice and credit note); without it any entry is line_other_tax_unsupported.
+// The total_zero check is skipped when an item already has an amount problem
+// (negative, a discount above its value, or an invalid ICE or IRBPNR), so one
+// cause is reported once.
+func validateLines(v *validation, lines []Line, totals Totals, allowOtherTaxes bool) {
 	if len(lines) == 0 {
 		v.add("lines", CodeLinesRequired)
 		return
@@ -213,8 +220,10 @@ func validateLines(v *validation, lines []Line, totals Totals) {
 		if _, ok := l.VAT.Rate(); !ok {
 			v.add(p+".vat", CodeLineTaxRateUnsupported)
 		}
-		if len(l.OtherTaxes) > 0 {
+		if len(l.OtherTaxes) > 0 && !allowOtherTaxes {
 			v.add(p+".other_taxes", CodeLineOtherTaxUnsupported)
+		} else if !validOtherTaxes(v, p+".other_taxes", l.OtherTaxes) {
+			amountsOK = false
 		}
 		if textTooLong(l.Description, MaxTextLen) {
 			v.add(p+".description", CodeTextTooLong)
@@ -225,15 +234,92 @@ func validateLines(v *validation, lines []Line, totals Totals) {
 		if textTooLong(l.AuxCode, MaxCodeLen) {
 			v.add(p+".aux_code", CodeTextTooLong)
 		}
+		if textTooLong(l.Unit, MaxUnitLen) {
+			v.add(p+".unit", CodeTextTooLong)
+		}
+		validateLineDetails(v, p, l.Details)
 	}
 	if amountsOK && !totals.Subtotal.IsPositive() {
 		v.add("lines", CodeTotalZero)
 	}
 	// The sums must fit the schema too: a line alone may fit and the total not.
 	if amountsOK && (tooManyDigits(totals.Subtotal) || tooManyDigits(totals.Discount) ||
-		tooManyDigits(totals.IVA) || tooManyDigits(totals.Total)) {
+		tooManyDigits(totals.IVA) || tooManyDigits(totals.Total) || otherTaxBaseTooLarge(totals)) {
 		v.add("lines", CodeAmountTooManyDecimals)
 	}
+}
+
+// maxLineDetails is how many detAdicional a line admits (maxOccurs in the
+// schemas).
+const maxLineDetails = 3
+
+// validateLineDetails checks the detallesAdicionales of a line: up to 3, each
+// name and value (normalized) of 1 to 300 characters.
+func validateLineDetails(v *validation, p string, details []AdditionalField) {
+	if len(details) > maxLineDetails {
+		v.add(p+".details", CodeLineDetailInvalid)
+	}
+	for k, d := range details {
+		name, value := normalizeText(d.Name), normalizeText(d.Value)
+		if name == "" || value == "" || textTooLong(name, MaxTextLen) || textTooLong(value, MaxTextLen) {
+			v.add(fmt.Sprintf("%s.details[%d]", p, k), CodeLineDetailInvalid)
+		}
+	}
+}
+
+// otherTaxBaseTooLarge reports a summed ICE or IRBPNR base that no longer fits
+// the schema: the base is not part of the total, so the total does not bound it.
+func otherTaxBaseTooLarge(t Totals) bool {
+	for _, o := range t.OtherTaxes {
+		if tooManyDigits(o.Base) {
+			return true
+		}
+	}
+	return false
+}
+
+// otherTaxCode is the codigoPorcentaje of an ICE or IRBPNR: 1 to 4 digits.
+var otherTaxCode = regexp.MustCompile(`^\d{1,4}$`)
+
+// maxRateDigits is how many digits the tarifa of an ICE or IRBPNR may have
+// (totalDigits 4 in the schemas, 2 of them decimals at most).
+const maxRateDigits = 4
+
+// validOtherTaxes checks the ICE and IRBPNR entries under the field (an entry
+// is reported as field[k]) and reports whether all are valid. The same rules
+// serve the lines of an invoice or credit note and the debit note.
+func validOtherTaxes(v *validation, field string, taxes []Tax) bool {
+	ok := true
+	seen := map[[2]string]bool{}
+	for k, o := range taxes {
+		key := [2]string{string(o.Kind), o.Code}
+		bad := (o.Kind != TaxICE && o.Kind != TaxIRBPNR) || !otherTaxCode.MatchString(o.Code) ||
+			seen[key] || !validTaxRate(o.Rate) ||
+			o.Base.IsNegative() || tooManyDecimals(o.Base, moneyPlaces) ||
+			o.Amount.IsNegative() || tooManyDecimals(o.Amount, moneyPlaces)
+		seen[key] = true
+		if bad {
+			v.add(fmt.Sprintf("%s[%d]", field, k), CodeOtherTaxInvalid)
+			ok = false
+		}
+	}
+	return ok
+}
+
+// validTaxRate reports whether r is not negative, has at most 2 decimals and at
+// most 4 significant digits (trailing zeros do not count).
+func validTaxRate(r decimal.Decimal) bool {
+	if r.IsNegative() || !r.Equal(r.Round(2)) {
+		return false
+	}
+	digits := 0
+	if whole := r.Truncate(0); !whole.IsZero() {
+		digits = len(whole.String())
+	}
+	if frac := strings.SplitN(r.String(), ".", 2); len(frac) == 2 {
+		digits += len(frac[1])
+	}
+	return digits <= maxRateDigits
 }
 
 // validatePayments checks the payments under the field prefix: at least one,
@@ -255,14 +341,15 @@ func validatePayments(v *validation, prefix string, payments []Payment, total de
 		if tooManyDecimals(p.Amount, moneyPlaces) {
 			v.add(fmt.Sprintf("%s[%d].amount", prefix, i), CodeAmountTooManyDecimals)
 		}
-		if p.TermDays < 0 || p.TermDays > maxTermDays {
+		if p.TermDays < 0 || int64(p.TermDays) > maxTermDays {
 			v.add(fmt.Sprintf("%s[%d].term_days", prefix, i), CodePaymentAmountInvalid)
 		}
 		sum = sum.Add(p.Amount)
 	}
-	// The total is recomputed without the other taxes, so the mismatch would
-	// only repeat line_other_tax_unsupported.
-	if !sum.Equal(total) && !v.has(CodeLineOtherTaxUnsupported) {
+	// A settlement with ICE or IRBPNR or an invalid entry has a total that is
+	// not the one the document would print: the mismatch would only repeat
+	// that cause.
+	if !sum.Equal(total) && !v.has(CodeLineOtherTaxUnsupported) && !v.has(CodeOtherTaxInvalid) {
 		v.add(prefix, CodePaymentsTotalMismatch)
 	}
 }

@@ -2,6 +2,7 @@ package sri
 
 import (
 	"sort"
+	"strconv"
 
 	"github.com/shopspring/decimal"
 )
@@ -10,8 +11,8 @@ import (
 type LineTotals struct {
 	// Subtotal is the precioTotalSinImpuesto.
 	Subtotal decimal.Decimal
-	// VATBase is the baseImponible of the VAT: the Subtotal when computed, the
-	// printed value when read.
+	// VATBase is the baseImponible of the VAT: the Subtotal plus the line's ICE
+	// when computed, the printed value when read.
 	VATBase decimal.Decimal
 	IVA     decimal.Decimal
 }
@@ -22,8 +23,8 @@ type VATTotal struct {
 	Base, Amount decimal.Decimal
 }
 
-// TaxTotal is the base and the amount of an ICE or IRBPNR code, read from a
-// receipt of another system.
+// TaxTotal is the base and the amount of an ICE or IRBPNR code, summed over
+// the lines when computed, as printed when read.
 type TaxTotal struct {
 	Kind         TaxKind
 	Code         string
@@ -33,8 +34,8 @@ type TaxTotal struct {
 // Totals are the amounts the library computes from the lines. Discount is the
 // sum of the line discounts rounded to 2 decimals.
 type Totals struct {
-	// Subtotal is the totalSinImpuestos: the sum of the line subtotals when
-	// computed, the printed value when read.
+	// Subtotal is the totalSinImpuestos: the sum of the line subtotals (the ICE
+	// is not in it) when computed, the printed value when read.
 	Subtotal decimal.Decimal
 	Discount decimal.Decimal
 	// VAT has one entry per code, ordered by numeric code. A computed Totals
@@ -44,12 +45,16 @@ type Totals struct {
 	VAT []VATTotal
 	// IVA is the sum of VAT[i].Amount.
 	IVA decimal.Decimal
-	// OtherTaxes are the ICE and IRBPNR of a parsed receipt; never computed.
+	// OtherTaxes has one entry per ICE or IRBPNR code: the ICE first, then the
+	// IRBPNR, each by ascending numeric code.
 	OtherTaxes []TaxTotal
 	// Tip is the propina (invoices only).
-	Tip   decimal.Decimal
-	Total decimal.Decimal
-	Lines []LineTotals
+	Tip decimal.Decimal
+	// ExportCharges is the sum of the four export charges (freight,
+	// insurance, customs and other transport); invoices only.
+	ExportCharges decimal.Decimal
+	Total         decimal.Decimal
+	Lines         []LineTotals
 }
 
 // VATBase returns the base of the code, zero when the code is absent.
@@ -72,12 +77,26 @@ func (t Totals) VATOf(code VATCode) decimal.Decimal {
 	return decimal.Zero
 }
 
+// OtherTax returns the sum of the amounts of the kind (TaxICE or TaxIRBPNR).
+func (t Totals) OtherTax(kind TaxKind) decimal.Decimal {
+	var sum decimal.Decimal
+	for _, o := range t.OtherTaxes {
+		if o.Kind == kind {
+			sum = sum.Add(o.Amount)
+		}
+	}
+	return sum
+}
+
 // Totals computes the invoice totals from its lines (see computeTotals); the
-// tip is added to the total.
+// tip and the export charges are added to the total.
 func (i Invoice) Totals() Totals {
 	t := computeTotals(i.Lines, nil)
 	t.Tip = i.Tip
-	t.Total = t.Total.Add(i.Tip)
+	if e := i.Export; e != nil {
+		t.ExportCharges = e.Freight.Add(e.Insurance).Add(e.Customs).Add(e.OtherTransport)
+	}
+	t.Total = t.Total.Add(i.Tip).Add(t.ExportCharges)
 	return t
 }
 
@@ -133,28 +152,48 @@ func vatIndex(c VATCode) int {
 
 // computeTotals applies the SRI rounding rule:
 //   - line subtotal = quantity × unit price − discount, rounded to 2 decimals;
-//   - per VAT code: base = sum of its line subtotals, VAT = base × rate ÷ 100
+//   - line VAT base = its subtotal plus the amounts of its ICE entries (the
+//     IRBPNR is not part of the VAT base);
+//   - per VAT code: base = sum of its line VAT bases, VAT = base × rate ÷ 100
 //     rounded to 2 decimals;
-//   - line VAT = its subtotal × its rate, rounded to 2 decimals; when the lines
+//   - line VAT = its VAT base × its rate, rounded to 2 decimals; when the lines
 //     of a code do not add up to the VAT of the code, the gap is spread one
 //     cent at a time over the lines of that code with a positive base, from the
 //     last to the first, never leaving a line negative (the SRI checks the
 //     lines against the totals); an exact VAT replaces the computed VAT of
 //     its code (the first entry of the code wins);
-//   - subtotal = sum of the bases, VAT = sum of the code VATs,
-//     total = subtotal + VAT + tip.
+//   - subtotal = sum of the line subtotals (no ICE); OtherTaxes = one entry
+//     per (kind, code) with the sums of bases and amounts;
+//   - total = subtotal + ICE + IRBPNR + VAT; the tip is added by the invoice.
 //
 // An unknown code is calculated at 0 % under its own code, after the known
-// ones; Validate reports it.
+// ones; Validate reports it. Entries of OtherTaxes of another kind are not
+// summed; Validate reports them.
 func computeTotals(lines []Line, exact []VATAmount) Totals {
 	t := Totals{Lines: make([]LineTotals, len(lines))}
 	byCode := map[VATCode][]int{}
+	other := map[[2]string]*TaxTotal{}
 	for i, l := range lines {
 		sub := l.Quantity.Mul(l.UnitPrice).Sub(l.Discount).Round(2)
 		t.Lines[i].Subtotal = sub
 		t.Lines[i].VATBase = sub
+		t.Subtotal = t.Subtotal.Add(sub)
 		t.Discount = t.Discount.Add(l.Discount)
 		byCode[l.VAT] = append(byCode[l.VAT], i)
+		for _, o := range l.OtherTaxes {
+			if o.Kind != TaxICE && o.Kind != TaxIRBPNR {
+				continue
+			}
+			if o.Kind == TaxICE {
+				t.Lines[i].VATBase = t.Lines[i].VATBase.Add(o.Amount)
+			}
+			key := [2]string{string(o.Kind), o.Code}
+			if other[key] == nil {
+				other[key] = &TaxTotal{Kind: o.Kind, Code: o.Code}
+			}
+			other[key].Base = other[key].Base.Add(o.Base)
+			other[key].Amount = other[key].Amount.Add(o.Amount)
+		}
 	}
 	t.Discount = t.Discount.Round(2)
 	codes := make([]VATCode, 0, len(byCode))
@@ -166,8 +205,8 @@ func computeTotals(lines []Line, exact []VATAmount) Totals {
 		rate, _ := code.Rate() // unknown: zero
 		var base, lineIVA decimal.Decimal
 		for _, i := range byCode[code] {
-			base = base.Add(t.Lines[i].Subtotal)
-			t.Lines[i].IVA = t.Lines[i].Subtotal.Mul(rate).Shift(-2).Round(2)
+			base = base.Add(t.Lines[i].VATBase)
+			t.Lines[i].IVA = t.Lines[i].VATBase.Mul(rate).Shift(-2).Round(2)
 			lineIVA = lineIVA.Add(t.Lines[i].IVA)
 		}
 		amount := base.Mul(rate).Shift(-2).Round(2)
@@ -178,14 +217,35 @@ func computeTotals(lines []Line, exact []VATAmount) Totals {
 			}
 		}
 		spreadGap(byCode[code], t.Lines, amount.Sub(lineIVA))
-		t.Subtotal = t.Subtotal.Add(base)
 		t.IVA = t.IVA.Add(amount)
 		if base.IsPositive() {
 			t.VAT = append(t.VAT, VATTotal{Code: code, Base: base, Amount: amount})
 		}
 	}
-	t.Total = t.Subtotal.Add(t.IVA).Add(t.Tip)
+	for _, o := range other {
+		t.OtherTaxes = append(t.OtherTaxes, *o)
+	}
+	sort.Slice(t.OtherTaxes, func(a, b int) bool { return taxTotalOrder(t.OtherTaxes[a], t.OtherTaxes[b]) })
+	t.Total = t.Subtotal.Add(t.OtherTax(TaxICE)).Add(t.OtherTax(TaxIRBPNR)).Add(t.IVA).Add(t.Tip)
 	return t
+}
+
+// taxTotalOrder sorts the ICE before the IRBPNR and each kind by code as a
+// number; a code that is not a number (Validate reports it) goes after the
+// numeric ones, by its text.
+func taxTotalOrder(a, b TaxTotal) bool {
+	if a.Kind != b.Kind {
+		return a.Kind < b.Kind
+	}
+	na, ea := strconv.Atoi(a.Code)
+	nb, eb := strconv.Atoi(b.Code)
+	switch {
+	case ea == nil && eb == nil && na != nb:
+		return na < nb
+	case (ea == nil) != (eb == nil):
+		return ea == nil
+	}
+	return a.Code < b.Code
 }
 
 // spreadGap moves gap onto the VATs of the lines at idx (all of one code) one
@@ -199,7 +259,7 @@ func spreadGap(idx []int, totals []LineTotals, gap decimal.Decimal) {
 	}
 	for k := len(idx) - 1; k >= 0 && !gap.IsZero(); k-- {
 		i := idx[k]
-		if !totals[i].Subtotal.IsPositive() {
+		if !totals[i].VATBase.IsPositive() {
 			continue
 		}
 		moved := totals[i].IVA.Add(step)

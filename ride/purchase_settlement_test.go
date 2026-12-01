@@ -3,6 +3,7 @@ package ride
 import (
 	"bytes"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -25,7 +26,7 @@ func TestPurchaseSettlementPrintsTheAuthorizedData(t *testing.T) {
 		"2011202603179000000200110010010000000031234567816", "20/11/2026 10:00:00", "AMBIENTE: PRUEBAS",
 		"R.U.C.: 1790000002001", "Razón Social / Nombres y Apellidos: JUAN PÉREZ", "Identificación: 1700000001",
 		"Fecha Emisión: 20/11/2026", "Cacao en grano", "Transporte",
-		"01 - EFECTIVO", "148.00",
+		"01 - SIN UTILIZACION DEL SISTEMA FINANCIERO", "148.00",
 	} {
 		assert.Contains(t, texts, want)
 	}
@@ -35,16 +36,15 @@ func TestPurchaseSettlementPrintsTheAuthorizedData(t *testing.T) {
 // unit price, discount, total), then the totals in order.
 func TestPurchaseSettlementRowsInOrder(t *testing.T) {
 	texts := render1(t, renderSettlement, testdata(t, "authorized", "purchase_settlement_03.xml"))
-	i := slices.Index(texts, "Cód.")
-	require.GreaterOrEqual(t, i, 0)
+	head, body := itemsRuns(t, texts)
+	assert.Equal(t, "Cód. Principal Cantidad Descripción Precio unitario Descuento Precio total", strings.Join(head, " "))
 	assert.Equal(t, []string{
-		"Cód.", "Descripción", "Cant.", "P. Unitario", "Descuento", "Total",
-		"C-001", "Cacao en grano", "10.00", "12.50", "0.00", "125.00",
-		"T-001", "Transporte", "1.00", "20.00", "0.00", "20.00",
-	}, texts[i:i+18])
+		"C-001", "10.00", "Cacao en grano", "12.50", "0.00", "125.00",
+		"T-001", "1.00", "Transporte", "20.00", "0.00", "20.00",
+	}, body)
 	j := slices.Index(texts, "Subtotal 15 %")
 	require.GreaterOrEqual(t, j, 0)
-	assert.Equal(t, []string{"Subtotal 15 %", "Subtotal 0 %", "Subtotal sin impuestos", "Descuento", "IVA 15 %", "VALOR TOTAL",
+	assert.Equal(t, []string{"Subtotal 15 %", "Subtotal 0 %", "Subtotal sin impuestos", "Total descuento", "IVA 15 %", "VALOR TOTAL",
 		"20.00", "125.00", "145.00", "0.00", "3.00", "148.00"}, texts[j:j+12])
 	assert.NotContains(t, texts, "Propina")
 }

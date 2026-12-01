@@ -5,7 +5,6 @@ import (
 
 	"github.com/johnfercher/maroto/v2/pkg/components/col"
 	"github.com/johnfercher/maroto/v2/pkg/components/row"
-	"github.com/johnfercher/maroto/v2/pkg/components/text"
 	"github.com/johnfercher/maroto/v2/pkg/consts/align"
 	"github.com/johnfercher/maroto/v2/pkg/consts/fontstyle"
 	"github.com/johnfercher/maroto/v2/pkg/core"
@@ -26,42 +25,40 @@ func DeliveryGuide(w io.Writer, authorizedXML []byte, opts Options) error {
 	if err := checkAuthorized(p.Authorization); err != nil {
 		return err
 	}
+	m := newMetrics()
 	logo, err := prepareLogo(opts.Logo)
 	if err != nil {
 		return err
 	}
 	g := p.DeliveryGuide
 	blocks := [][]core.Row{
-		issuerHeader(header{title: "GUÍA DE REMISIÓN", number: documentNumber(g.Header), issuer: g.Issuer,
+		issuerHeader(m, header{title: "GUÍA DE REMISIÓN", number: documentNumber(g.Header), issuer: g.Issuer,
 			key: g.Header.AccessKey, auth: *p.Authorization, logo: logo}),
-		guideTransportBlock(g),
+		guideTransportBlock(m, g),
 	}
 	for _, r := range g.Recipients {
-		blocks = append(blocks, guideRecipientBlock(r), guideItemsTable(r.Items))
+		blocks = append(blocks, guideRecipientBlock(m, r), guideItemsTable(m, r.Items))
 	}
-	blocks = append(blocks, additionalInfoRows(g.Additional))
+	blocks = append(blocks, additionalInfoRows(m, g.Additional))
 	return render(w, "la guía de remisión", blocks...)
 }
 
-// guideLineChars is the width of a full-width line of the guide, in 7 pt
-// capital letters.
-const guideLineChars = 78
-
 // guideLines draws the lines as one bordered row: each entry wraps over as
 // many lines as it needs and six millimetres separate the entries.
-func guideLines(lines []string) []core.Row {
+func guideLines(m *metrics, lines []string) []core.Row {
 	var comps []core.Component
 	y := 2.0
 	for _, l := range lines {
 		var c []core.Component
-		c, y = wrapped(l, guideLineChars, props.Text{Size: 7, Left: 2}, y, 4, 6)
+		pr := props.Text{Size: 7, Left: 2, Right: 2}
+		c, y = wrapped(m, l, colWidth(12, pr.Left, pr.Right), pr, y, 4, 6)
 		comps = append(comps, c...)
 	}
 	return []core.Row{row.New(y + 2).WithStyle(cellBorder).Add(col.New(12).Add(comps...))}
 }
 
-func guideTransportBlock(g sri.DeliveryGuide) []core.Row {
-	return guideLines([]string{
+func guideTransportBlock(m *metrics, g sri.DeliveryGuide) []core.Row {
+	return guideLines(m, []string{
 		"Identificación (Transportista): " + g.Carrier.ID,
 		"Razón Social / Nombres y Apellidos: " + g.Carrier.Name,
 		"Placa: " + g.Plate,
@@ -73,7 +70,7 @@ func guideTransportBlock(g sri.DeliveryGuide) []core.Row {
 
 // guideRecipientBlock lists the sustento (when there is one), the reason and
 // the destination of a recipient; empty optionals are left out.
-func guideRecipientBlock(r sri.GuideRecipient) []core.Row {
+func guideRecipientBlock(m *metrics, r sri.GuideRecipient) []core.Row {
 	var lines []string
 	if s := r.Support; s != nil {
 		lines = append(lines, "Comprobante de Venta: "+docName(s.DocType)+" "+s.Number, "Fecha de Emisión: "+formatDate(s.IssueDate))
@@ -96,7 +93,7 @@ func guideRecipientBlock(r sri.GuideRecipient) []core.Row {
 	if r.Route != "" {
 		lines = append(lines, "Ruta: "+r.Route)
 	}
-	return guideLines(lines)
+	return guideLines(m, lines)
 }
 
 var guideItemColumns = []struct {
@@ -104,21 +101,20 @@ var guideItemColumns = []struct {
 	size  int
 }{{"Cantidad", 2}, {"Descripción", 6}, {"Código Principal", 2}, {"Código Auxiliar", 2}}
 
-func guideItemsTable(items []sri.GuideItem) []core.Row {
-	header := row.New(8)
-	for _, h := range guideItemColumns {
-		header.Add(col.New(h.size).WithStyle(cellBorder).
-			Add(text.New(h.title, props.Text{Style: fontstyle.Bold, Size: 7, Align: align.Center, Top: 1})))
+func guideItemsTable(m *metrics, items []sri.GuideItem) []core.Row {
+	cols := make([]tableCol, len(guideItemColumns))
+	titles := make([][]string, len(guideItemColumns))
+	for i, h := range guideItemColumns {
+		cols[i] = tableCol{span: h.size, align: align.Center, style: fontstyle.Bold}
+		titles[i] = []string{h.title}
 	}
-	rows := []core.Row{header}
+	rows := []core.Row{tableRow(m, cols, titles, 8)}
+	for i := range cols {
+		cols[i].style = fontstyle.Normal
+	}
 	for _, it := range items {
-		cells := []string{quantity(it.Quantity), it.Description, it.Code, it.AuxCode}
-		line := row.New(7)
-		for i, v := range cells {
-			line.Add(col.New(guideItemColumns[i].size).WithStyle(cellBorder).
-				Add(text.New(v, props.Text{Size: 7, Align: align.Center, Top: 1})))
-		}
-		rows = append(rows, line)
+		cells := [][]string{{quantity(it.Quantity)}, {it.Description}, {it.Code}, {it.AuxCode}}
+		rows = append(rows, tableRow(m, cols, cells, 7))
 	}
 	return rows
 }

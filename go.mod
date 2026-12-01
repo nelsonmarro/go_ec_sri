@@ -5,6 +5,7 @@ go 1.27.0
 require (
 	github.com/johnfercher/maroto/v2 v2.4.4
 	github.com/nelsonmarro/go_ec_sri_invoice_signer v1.1.0
+	github.com/phpdave11/gofpdf v1.4.3
 	github.com/shopspring/decimal v1.6.0
 	github.com/stretchr/testify v1.12.1
 	software.sslmate.com/src/go-pkcs12 v0.7.4
@@ -20,7 +21,6 @@ require (
 	github.com/jonboulle/clockwork v0.5.0 // indirect
 	github.com/mattn/go-runewidth v0.0.31 // indirect
 	github.com/pdfcpu/pdfcpu v0.16.4 // indirect
-	github.com/phpdave11/gofpdf v1.4.3 // indirect
 	github.com/russellhaering/goxmldsig v1.6.1 // indirect
 	github.com/xdg-go/stringprep v1.0.5 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect

@@ -79,3 +79,14 @@ func TestDeliveryGuideValidateRules(t *testing.T) {
 		})
 	}
 }
+
+func TestGuideSupportDocTypeEmptyIsInvoice(t *testing.T) {
+	g := goldenDeliveryGuide()
+	g.Recipients[0].Support.DocType = ""
+	assert.NoError(t, g.Validate())
+	got, err := DeliveryGuideXML(g)
+	require.NoError(t, err)
+	assert.Contains(t, string(got.XML), "<codDocSustento>01</codDocSustento>")
+	g.Recipients[0].Support.DocType = DocCreditNote
+	assert.Equal(t, []string{"recipients[0].support guide_support_invalid"}, problems(t, g.Validate()))
+}

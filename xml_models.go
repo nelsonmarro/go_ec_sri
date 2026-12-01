@@ -6,6 +6,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"strconv"
+	"strings"
 )
 
 // Built is a document's unsigned XML and its access key.
@@ -20,8 +21,10 @@ type Built struct {
 const (
 	documentID     = "comprobante"
 	xmlDeclaration = `<?xml version="1.0" encoding="UTF-8"?>`
-	// rimpeLegend is the only text the schemas accept in contribuyenteRimpe.
-	rimpeLegend = "CONTRIBUYENTE RÉGIMEN RIMPE"
+	// Legends of contribuyenteRimpe (ficha técnica 2.34, annex 22). The
+	// published schemas (February 2022) only admit the first one.
+	rimpeLegend        = "CONTRIBUYENTE RÉGIMEN RIMPE"
+	rimpePopularLegend = "CONTRIBUYENTE NEGOCIO POPULAR - RÉGIMEN RIMPE"
 	// finalConsumerName is the name the SRI expects for a final consumer.
 	finalConsumerName = "CONSUMIDOR FINAL"
 	vatTaxCode        = "2" // codigo of the VAT in the totals and the lines
@@ -60,13 +63,14 @@ type xmlCampoAdicional struct {
 
 // xmlInvoice is the invoice (01), schema version 1.1.0.
 type xmlInvoice struct {
-	XMLName        xml.Name          `xml:"factura"`
-	ID             string            `xml:"id,attr"`
-	Version        string            `xml:"version,attr"`
-	InfoTributaria xmlInfoTributaria `xml:"infoTributaria"`
-	InfoFactura    xmlInvoiceInfo    `xml:"infoFactura"`
-	Detalles       []xmlInvoiceLine  `xml:"detalles>detalle"`
-	InfoAdicional  *xmlInfoAdicional `xml:"infoAdicional,omitempty"`
+	XMLName        xml.Name           `xml:"factura"`
+	ID             string             `xml:"id,attr"`
+	Version        string             `xml:"version,attr"`
+	InfoTributaria xmlInfoTributaria  `xml:"infoTributaria"`
+	InfoFactura    xmlInvoiceInfo     `xml:"infoFactura"`
+	Detalles       []xmlInvoiceLine   `xml:"detalles>detalle"`
+	Reembolsos     *xmlReimbursements `xml:"reembolsos"`
+	InfoAdicional  *xmlInfoAdicional  `xml:"infoAdicional,omitempty"`
 }
 
 type xmlInvoiceInfo struct {
@@ -74,14 +78,32 @@ type xmlInvoiceInfo struct {
 	DirEstablecimiento          string               `xml:"dirEstablecimiento,omitempty"`
 	ContribuyenteEspecial       string               `xml:"contribuyenteEspecial,omitempty"`
 	ObligadoContabilidad        string               `xml:"obligadoContabilidad"`
+	ComercioExterior            string               `xml:"comercioExterior,omitempty"`
+	IncoTermFactura             string               `xml:"incoTermFactura,omitempty"`
+	LugarIncoTerm               string               `xml:"lugarIncoTerm,omitempty"`
+	PaisOrigen                  string               `xml:"paisOrigen,omitempty"`
+	PuertoEmbarque              string               `xml:"puertoEmbarque,omitempty"`
+	PuertoDestino               string               `xml:"puertoDestino,omitempty"`
+	PaisDestino                 string               `xml:"paisDestino,omitempty"`
+	PaisAdquisicion             string               `xml:"paisAdquisicion,omitempty"`
 	TipoIdentificacionComprador string               `xml:"tipoIdentificacionComprador"`
+	GuiaRemision                string               `xml:"guiaRemision,omitempty"`
 	RazonSocialComprador        string               `xml:"razonSocialComprador"`
 	IdentificacionComprador     string               `xml:"identificacionComprador"`
 	DireccionComprador          string               `xml:"direccionComprador,omitempty"`
 	TotalSinImpuestos           string               `xml:"totalSinImpuestos"`
+	IncoTermTotalSinImpuestos   string               `xml:"incoTermTotalSinImpuestos,omitempty"`
 	TotalDescuento              string               `xml:"totalDescuento"`
+	CodDocReembolso             string               `xml:"codDocReembolso,omitempty"`
+	TotalComprobantesReembolso  string               `xml:"totalComprobantesReembolso,omitempty"`
+	TotalBaseImponibleReembolso string               `xml:"totalBaseImponibleReembolso,omitempty"`
+	TotalImpuestoReembolso      string               `xml:"totalImpuestoReembolso,omitempty"`
 	TotalConImpuestos           []xmlInvoiceTotalTax `xml:"totalConImpuestos>totalImpuesto"`
 	Propina                     string               `xml:"propina"`
+	FleteInternacional          string               `xml:"fleteInternacional,omitempty"`
+	SeguroInternacional         string               `xml:"seguroInternacional,omitempty"`
+	GastosAduaneros             string               `xml:"gastosAduaneros,omitempty"`
+	GastosTransporteOtros       string               `xml:"gastosTransporteOtros,omitempty"`
 	ImporteTotal                string               `xml:"importeTotal"`
 	Moneda                      string               `xml:"moneda"`
 	Pagos                       []xmlInvoicePayment  `xml:"pagos>pago"`
@@ -91,7 +113,7 @@ type xmlInvoiceTotalTax struct {
 	Codigo           string `xml:"codigo"`
 	CodigoPorcentaje string `xml:"codigoPorcentaje"`
 	BaseImponible    string `xml:"baseImponible"`
-	Tarifa           string `xml:"tarifa"`
+	Tarifa           string `xml:"tarifa,omitempty"` // only the VAT prints it
 	Valor            string `xml:"valor"`
 }
 
@@ -103,17 +125,47 @@ type xmlInvoicePayment struct {
 }
 
 type xmlInvoiceLine struct {
-	CodigoPrincipal        string       `xml:"codigoPrincipal"`
-	CodigoAuxiliar         string       `xml:"codigoAuxiliar,omitempty"`
-	Descripcion            string       `xml:"descripcion"`
-	Cantidad               string       `xml:"cantidad"`
-	PrecioUnitario         string       `xml:"precioUnitario"`
-	Descuento              string       `xml:"descuento"`
-	PrecioTotalSinImpuesto string       `xml:"precioTotalSinImpuesto"`
-	Impuestos              []xmlLineTax `xml:"impuestos>impuesto"`
+	CodigoPrincipal        string                  `xml:"codigoPrincipal"`
+	CodigoAuxiliar         string                  `xml:"codigoAuxiliar,omitempty"`
+	Descripcion            string                  `xml:"descripcion"`
+	UnidadMedida           string                  `xml:"unidadMedida,omitempty"`
+	Cantidad               string                  `xml:"cantidad"`
+	PrecioUnitario         string                  `xml:"precioUnitario"`
+	Descuento              string                  `xml:"descuento"`
+	PrecioTotalSinImpuesto string                  `xml:"precioTotalSinImpuesto"`
+	Detalles               *xmlDetallesAdicionales `xml:"detallesAdicionales"`
+	Impuestos              []xmlLineTax            `xml:"impuestos>impuesto"`
 }
 
-// xmlLineTax is the VAT of one line, the same in the invoice and the credit note.
+// xmlDetAdicional is one detAdicional of a line: name and value are
+// attributes.
+type xmlDetAdicional struct {
+	Nombre string `xml:"nombre,attr"`
+	Valor  string `xml:"valor,attr"`
+}
+
+// xmlDetallesAdicionales is the detallesAdicionales wrapper of a line. It is a
+// pointer in the line so that a line without details prints no element (a
+// nested path over an empty slice would print an empty one, which the schema
+// refuses).
+type xmlDetallesAdicionales struct {
+	Det []xmlDetAdicional `xml:"detAdicional"`
+}
+
+// lineDetails returns the detallesAdicionales of a line, normalized; nil
+// without details so the element is left out.
+func lineDetails(l Line) *xmlDetallesAdicionales {
+	if len(l.Details) == 0 {
+		return nil
+	}
+	out := &xmlDetallesAdicionales{}
+	for _, d := range l.Details {
+		out.Det = append(out.Det, xmlDetAdicional{Nombre: normalizeText(d.Name), Valor: normalizeText(d.Value)})
+	}
+	return out
+}
+
+// xmlLineTax is one tax of a line (VAT, ICE or IRBPNR), the same in the invoice and the credit note.
 type xmlLineTax struct {
 	Codigo           string `xml:"codigo"`
 	CodigoPorcentaje string `xml:"codigoPorcentaje"`
@@ -161,14 +213,15 @@ type xmlCreditNoteTotalTax struct {
 }
 
 type xmlCreditNoteLine struct {
-	CodigoInterno          string       `xml:"codigoInterno"`
-	CodigoAdicional        string       `xml:"codigoAdicional,omitempty"`
-	Descripcion            string       `xml:"descripcion"`
-	Cantidad               string       `xml:"cantidad"`
-	PrecioUnitario         string       `xml:"precioUnitario"`
-	Descuento              string       `xml:"descuento"`
-	PrecioTotalSinImpuesto string       `xml:"precioTotalSinImpuesto"`
-	Impuestos              []xmlLineTax `xml:"impuestos>impuesto"`
+	CodigoInterno          string                  `xml:"codigoInterno"`
+	CodigoAdicional        string                  `xml:"codigoAdicional,omitempty"`
+	Descripcion            string                  `xml:"descripcion"`
+	Cantidad               string                  `xml:"cantidad"`
+	PrecioUnitario         string                  `xml:"precioUnitario"`
+	Descuento              string                  `xml:"descuento"`
+	PrecioTotalSinImpuesto string                  `xml:"precioTotalSinImpuesto"`
+	Detalles               *xmlDetallesAdicionales `xml:"detallesAdicionales"`
+	Impuestos              []xmlLineTax            `xml:"impuestos>impuesto"`
 }
 
 // xmlWithholding is the withholding certificate (07), schema version 2.0.0.
@@ -251,8 +304,11 @@ func infoTributaria(is Issuer, h Header, doc DocType, key string) xmlInfoTributa
 		DirMatriz:       normalizeText(is.MainAddress),
 		AgenteRetencion: is.WithholdingAgentResolution,
 	}
-	if is.Rimpe != RimpeNone {
+	switch is.Rimpe {
+	case RimpeEntrepreneur:
 		it.ContribuyenteRimpe = rimpeLegend
+	case RimpePopularBusiness:
+		it.ContribuyenteRimpe = rimpePopularLegend
 	}
 	return it
 }
@@ -305,11 +361,24 @@ func lineCode(code string) string {
 	return "GEN"
 }
 
-// lineTax is the VAT element of a line with its computed totals.
+// lineTax returns the tax elements of a line with its computed totals: the
+// ICE entries in the order given, the VAT (its base includes the ICE), then
+// the IRBPNR entries. Rate is printed as it is, without padding zeros.
 func lineTax(l Line, t LineTotals) []xmlLineTax {
+	other := func(kind TaxKind) (out []xmlLineTax) {
+		for _, o := range l.OtherTaxes {
+			if o.Kind == kind {
+				out = append(out, xmlLineTax{Codigo: string(kind), CodigoPorcentaje: o.Code, Tarifa: o.Rate.String(),
+					BaseImponible: o.Base.StringFixed(2), Valor: o.Amount.StringFixed(2)})
+			}
+		}
+		return out
+	}
 	rate, _ := l.VAT.Rate()
-	return []xmlLineTax{{Codigo: vatTaxCode, CodigoPorcentaje: string(l.VAT), Tarifa: rate.StringFixed(0),
-		BaseImponible: t.VATBase.StringFixed(2), Valor: t.IVA.StringFixed(2)}}
+	out := other(TaxICE)
+	out = append(out, xmlLineTax{Codigo: vatTaxCode, CodigoPorcentaje: string(l.VAT), Tarifa: rate.StringFixed(0),
+		BaseImponible: t.VATBase.StringFixed(2), Valor: t.IVA.StringFixed(2)})
+	return append(out, other(TaxIRBPNR)...)
 }
 
 // marshalDocument serializes doc after the XML declaration.
@@ -322,4 +391,85 @@ func marshalDocument(doc any) ([]byte, error) {
 	buf.WriteString(xmlDeclaration)
 	buf.Write(out)
 	return buf.Bytes(), nil
+}
+
+// reimbursementDocCode is codDocReembolso of the document: 41, the code of
+// the reembolso de gastos.
+const reimbursementDocCode = "41"
+
+// xmlReimbursement is one reembolsoDetalle. The tarifa belongs to each tax
+// entry; compensacionesReembolso (factura only) is not modelled: the readers
+// list it in Unmodeled, the builders never print it.
+type xmlReimbursement struct {
+	TipoIdentificacion string                `xml:"tipoIdentificacionProveedorReembolso"`
+	Identificacion     string                `xml:"identificacionProveedorReembolso"`
+	CodPais            string                `xml:"codPaisPagoProveedorReembolso,omitempty"`
+	TipoProveedor      string                `xml:"tipoProveedorReembolso"`
+	CodDoc             string                `xml:"codDocReembolso"`
+	Estab              string                `xml:"estabDocReembolso"`
+	PtoEmi             string                `xml:"ptoEmiDocReembolso"`
+	Secuencial         string                `xml:"secuencialDocReembolso"`
+	FechaEmision       string                `xml:"fechaEmisionDocReembolso"`
+	Autorizacion       string                `xml:"numeroautorizacionDocReemb"`
+	Impuestos          []xmlReimbursementTax `xml:"detalleImpuestos>detalleImpuesto"`
+	Compensaciones     *struct{}             `xml:"compensacionesReembolso"`
+}
+
+type xmlReimbursementTax struct {
+	Codigo           string `xml:"codigo"`
+	CodigoPorcentaje string `xml:"codigoPorcentaje"`
+	Tarifa           string `xml:"tarifa"`
+	Base             string `xml:"baseImponibleReembolso"`
+	Impuesto         string `xml:"impuestoReembolso"`
+}
+
+// reimbursementTotals returns the four elements of the totals of the vouchers
+// (codDocReembolso, totalComprobantesReembolso, totalBaseImponibleReembolso
+// and totalImpuestoReembolso); all empty without vouchers so that nothing is
+// printed.
+func reimbursementTotals(rs []Reimbursement) (code, total, base, tax string) {
+	if len(rs) == 0 {
+		return "", "", "", ""
+	}
+	b, t := ReimbursementTotals(rs)
+	return reimbursementDocCode, b.Add(t).StringFixed(2), b.StringFixed(2), t.StringFixed(2)
+}
+
+// xmlReimbursements is the reembolsos wrapper. The documents hold it by
+// pointer so that one without vouchers prints no element (a nested path over
+// an empty slice would print an empty one, which the schema refuses).
+type xmlReimbursements struct {
+	Detalle []xmlReimbursement `xml:"reembolsoDetalle"`
+}
+
+// buildReimbursements builds the reembolsos of a validated document; nil
+// without vouchers. The number
+// (001-002-000000045) goes in its three pieces; the tarifa of a VAT is the
+// one of its code and the one of an ICE or IRBPNR the rate it carries.
+func buildReimbursements(rs []Reimbursement) *xmlReimbursements {
+	if len(rs) == 0 {
+		return nil
+	}
+	out := &xmlReimbursements{}
+	for _, r := range rs {
+		n := strings.Split(r.Number, "-")
+		x := xmlReimbursement{
+			TipoIdentificacion: string(r.SupplierIDType), Identificacion: r.SupplierID, CodPais: r.Country,
+			TipoProveedor: string(r.SupplierKind), CodDoc: string(r.DocType),
+			Estab: n[0], PtoEmi: n[1], Secuencial: n[2],
+			FechaEmision: r.IssueDate.Format(dateLayout), Autorizacion: r.Authorization,
+		}
+		for _, t := range r.Taxes {
+			rate := t.Rate
+			if t.Kind == TaxVAT {
+				rate, _ = VATCode(t.Code).Rate()
+			}
+			x.Impuestos = append(x.Impuestos, xmlReimbursementTax{
+				Codigo: string(t.Kind), CodigoPorcentaje: t.Code, Tarifa: rate.String(),
+				Base: t.Base.StringFixed(2), Impuesto: t.Amount.StringFixed(2),
+			})
+		}
+		out.Detalle = append(out.Detalle, x)
+	}
+	return out
 }

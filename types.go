@@ -38,9 +38,12 @@ type RimpeRegime string
 const (
 	// RimpeNone means the issuer is not in the RIMPE regime.
 	RimpeNone RimpeRegime = ""
-	// RimpeEntrepreneur is the RIMPE emprendedor regime.
+	// RimpeEntrepreneur is the RIMPE emprendedor regime: it prints
+	// CONTRIBUYENTE RÉGIMEN RIMPE (ficha técnica 2.34, annex 22).
 	RimpeEntrepreneur RimpeRegime = "emprendedor"
-	// RimpePopularBusiness is the RIMPE negocio popular regime.
+	// RimpePopularBusiness is the RIMPE negocio popular regime: it prints
+	// CONTRIBUYENTE NEGOCIO POPULAR - RÉGIMEN RIMPE (annex 22). The published
+	// XSDs (February 2022) predate that legend and refuse it.
 	RimpePopularBusiness RimpeRegime = "negocio_popular"
 )
 
@@ -93,18 +96,20 @@ type Line struct {
 	// VAT is the SRI IVA rate code (table 17). The zero value is invalid on
 	// purpose: a line without a rate is never taxed at 0 % by omission.
 	VAT VATCode
-	// OtherTaxes are the ICE and IRBPNR read from a receipt of another system.
-	// Read-only: the parsers fill it and Validate rejects a line that has any.
-	OtherTaxes []LineTax
-}
-
-// LineTax is a tax other than VAT read from a receipt of another system.
-type LineTax struct {
-	// Kind is TaxICE or TaxIRBPNR.
-	Kind TaxKind
-	// Code is the codigoPorcentaje as written.
-	Code               string
-	Rate, Base, Amount decimal.Decimal
+	// OtherTaxes are the ICE and IRBPNR of the line. The caller gives each
+	// entry's code, printed rate, base and amount: the library neither holds
+	// the ICE table nor checks Amount against Base × Rate. The ICE enters the
+	// VAT base of the line; the IRBPNR does not. Invoices and credit notes
+	// print them; a purchase settlement does not admit any (Validate rejects
+	// it).
+	OtherTaxes []Tax
+	// Unit is unidadMedida, optional, up to 50 characters. The invoice and the
+	// purchase settlement print it; the credit note schema has no place for
+	// it.
+	Unit string
+	// Details are the detallesAdicionales of the line: up to 3 name/value
+	// pairs of 1 to 300 characters each.
+	Details []AdditionalField
 }
 
 // Payment is one payment of an invoice, debit note, purchase settlement or of
@@ -130,8 +135,34 @@ type Invoice struct {
 	Payments []Payment
 	// Tip is the propina: 0 to 10 % of the subtotal without taxes, at most 2
 	// decimals. It is part of the total the payments must add up to.
-	Tip        decimal.Decimal
-	Additional []AdditionalField
+	Tip decimal.Decimal
+	// DeliveryGuideNumber is guiaRemision, the delivery guide of the sale
+	// (001-001-000000123), optional.
+	DeliveryGuideNumber string
+	// Export holds the foreign-trade fields; nil for a local sale.
+	Export *Export
+	// Reimbursements are the vouchers of a reembolso de gastos; empty for
+	// an ordinary invoice.
+	Reimbursements []Reimbursement
+	Additional     []AdditionalField
+}
+
+// Export are the foreign-trade fields of an export invoice (ficha técnica,
+// annex 4). The invoice prints comercioExterior EXPORTADOR.
+type Export struct {
+	// Incoterm is incoTermFactura and TotalIncoterm incoTermTotalSinImpuestos:
+	// 1 to 10 capital letters (FOB, CIF).
+	Incoterm, TotalIncoterm string
+	// IncotermPlace is lugarIncoTerm; LoadingPort and DestinationPort are
+	// puertoEmbarque and puertoDestino: 1 to 300 characters each.
+	IncotermPlace, LoadingPort, DestinationPort string
+	// OriginCountry is paisOrigen (required); DestinationCountry and
+	// AcquisitionCountry are optional. Codes of Countries().
+	OriginCountry, DestinationCountry, AcquisitionCountry string
+	// Freight, Insurance, Customs and OtherTransport are fleteInternacional,
+	// seguroInternacional, gastosAduaneros and gastosTransporteOtros: not
+	// negative, 2 decimals, 12 integer digits. They are part of the total.
+	Freight, Insurance, Customs, OtherTransport decimal.Decimal
 }
 
 // CreditNote is a nota de crédito (04) that modifies an invoice.
@@ -147,6 +178,8 @@ type CreditNote struct {
 	Lines          []Line
 	// ExactVAT replaces the computed VAT of a rate by an exact value, at most
 	// one cent away from base × rate. Empty: every rate is computed.
+	// ParseCreditNote fills it with the printed VAT of a rate that is one cent
+	// off the computed one.
 	ExactVAT   []VATAmount
 	Additional []AdditionalField
 }
@@ -165,6 +198,9 @@ const (
 	WithholdingRenta WithholdingTax = "renta"
 	// WithholdingIVA is the VAT withholding (código 2).
 	WithholdingIVA WithholdingTax = "iva"
+	// WithholdingISD is the ISD withholding (código 6). Read-only: Validate
+	// refuses it.
+	WithholdingISD WithholdingTax = "isd"
 )
 
 // WithholdingLine is one withholding (retención) on the support document.
@@ -192,10 +228,20 @@ type SupportDocument struct {
 	Authorization string
 	// SustentoCode is the ATS sustento code (tabla 5).
 	SustentoCode string
-	// Taxes are the VAT bases and values of the document, one entry per VAT
-	// code, in the order they are printed. To issue, only TaxVAT is valid;
-	// ICE and IRBPNR entries only appear when a document is read.
-	Taxes    []SupportTax
+	// Taxes are the taxes of the document as the supplier printed them, in
+	// the order given: VAT (one entry per code; Rate zero), ICE and IRBPNR
+	// (code of 1 to 4 digits and Rate up to 3 digits, 2 decimals; their value
+	// is not recomputed). At least one VAT entry and a positive sum of VAT
+	// bases are needed.
+	Taxes []Tax
+	// Tip is the propina of the supplier's invoice. It is not printed (the
+	// schema has no element for it): it explains why Total is above the bases
+	// plus the taxes. Only for DocInvoice, up to 10 % of Subtotal(). When a
+	// withholding is read, the part of importeTotal above the bases and taxes
+	// of an invoice, up to that limit, is read as Tip.
+	Tip decimal.Decimal
+	// Total is the VAT bases plus the VAT plus the IRBPNR plus Tip (the ICE
+	// is part of the VAT bases).
 	Total    decimal.Decimal
 	Payments []Payment
 	// Lines are the withholdings made on this document; at least one.
@@ -242,20 +288,35 @@ type ForeignPayment struct {
 	PreferentialRegime bool
 }
 
-// SupportTax is one tax of a support document.
-type SupportTax struct {
-	Kind         TaxKind // TaxVAT to issue; ICE and IRBPNR only when read
-	Code         string  // a VATCode when Kind is TaxVAT
+// Tax is one tax entry of a line, a debit note, a support document or a
+// reimbursed voucher, as it is printed.
+type Tax struct {
+	// Kind is the tax (table 16): TaxVAT, TaxICE or TaxIRBPNR.
+	Kind TaxKind
+	// Code is codigoPorcentaje: a VATCode for TaxVAT (table 17), the ICE code
+	// of table 18 for TaxICE, IRBPNRCode for TaxIRBPNR.
+	Code string
+	// Rate is the tarifa printed for ICE and IRBPNR. Leave it at zero for
+	// TaxVAT: the rate of the code is printed.
+	Rate         decimal.Decimal
 	Base, Amount decimal.Decimal
 }
 
-// Subtotal is the sum of the VAT bases (Kind == TaxVAT); ICE and IRBPNR bases
-// are the same goods and would count twice.
+// IRBPNRCode is the codigoPorcentaje the ficha técnica uses for the IRBPNR.
+const IRBPNRCode = "5001"
+
+// Subtotal is the totalSinImpuestos of the support document: the sum of the
+// VAT bases (Kind == TaxVAT) less the sum of the ICE values. The ICE and
+// IRBPNR bases are the same goods and would count twice, and the VAT base
+// includes the ICE.
 func (s SupportDocument) Subtotal() decimal.Decimal {
 	var sum decimal.Decimal
 	for _, t := range s.Taxes {
-		if t.Kind == TaxVAT {
+		switch t.Kind {
+		case TaxVAT:
 			sum = sum.Add(t.Base)
+		case TaxICE:
+			sum = sum.Sub(t.Amount)
 		}
 	}
 	return sum

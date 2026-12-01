@@ -92,7 +92,7 @@ func DeliveryGuideXML(g DeliveryGuide) (Built, error) {
 			Ruta:                       normalizeText(r.Route),
 		}
 		if s := r.Support; s != nil {
-			d.CodDocSustento, d.NumDocSustento = string(s.DocType), s.Number
+			d.CodDocSustento, d.NumDocSustento = string(DocInvoice), s.Number
 			d.NumAutDocSustento, d.FechaEmisionDocSustento = s.Authorization, s.IssueDate.Format(dateLayout)
 		}
 		for _, it := range r.Items {

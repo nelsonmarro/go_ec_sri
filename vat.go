@@ -46,26 +46,30 @@ type VATRate struct {
 	Name string
 }
 
+// vatRates is the catalog in table order; VATRates hands out copies.
+var vatRates = [...]VATRate{
+	{VAT0, decimal.NewFromInt(0), "0 %"},
+	{VAT12, decimal.NewFromInt(12), "12 %"},
+	{VAT14, decimal.NewFromInt(14), "14 %"},
+	{VAT15, decimal.NewFromInt(15), "15 %"},
+	{VAT5, decimal.NewFromInt(5), "5 %"},
+	{VATNotSubject, decimal.NewFromInt(0), "No objeto de impuesto"},
+	{VATExempt, decimal.NewFromInt(0), "Exento de IVA"},
+	{VATDifferentiated, decimal.NewFromInt(8), "IVA diferenciado"},
+	{VAT13, decimal.NewFromInt(13), "13 %"},
+}
+
 // VATRates returns a copy of the IVA catalog in table order.
 func VATRates() []VATRate {
-	return []VATRate{
-		{VAT0, decimal.NewFromInt(0), "0 %"},
-		{VAT12, decimal.NewFromInt(12), "12 %"},
-		{VAT14, decimal.NewFromInt(14), "14 %"},
-		{VAT15, decimal.NewFromInt(15), "15 %"},
-		{VAT5, decimal.NewFromInt(5), "5 %"},
-		{VATNotSubject, decimal.NewFromInt(0), "No objeto de impuesto"},
-		{VATExempt, decimal.NewFromInt(0), "Exento de IVA"},
-		{VATDifferentiated, decimal.NewFromInt(8), "IVA diferenciado"},
-		{VAT13, decimal.NewFromInt(13), "13 %"},
-	}
+	return append([]VATRate(nil), vatRates[:]...)
 }
 
 // Rate returns the percent rate of the code and whether the code is known.
+// It does not allocate.
 func (c VATCode) Rate() (decimal.Decimal, bool) {
-	for _, r := range VATRates() {
-		if r.Code == c {
-			return r.Rate, true
+	for i := range vatRates {
+		if vatRates[i].Code == c {
+			return vatRates[i].Rate, true
 		}
 	}
 	return decimal.Zero, false

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"slices"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -36,18 +35,28 @@ type readTaxV100 struct {
 // 07, versions 2.0.0 and 1.0.0). The same rules as ParseInvoice apply.
 //
 // Every support document is read, in order of appearance. A 2.0.0 support
-// document's taxes are VAT (any code of table 17), ICE or IRBPNR (read with
-// their Kind; such a support document does not pass Validate), and each
-// withholding is renta or IVA. A 1.0.0 certificate lists taxes that name their
-// support document: they are grouped by (type, number), and a group carries
-// no sustento code, authorization, taxes, totals or payments; its date is
-// optional, so those come back empty.
+// document's taxes are VAT (any code of table 17; Rate zero), ICE or IRBPNR
+// (read with their Kind and their tarifa as Rate), and each withholding is
+// renta, IVA or ISD (código 6, read-only: Validate refuses it). A 1.0.0
+// certificate lists taxes that name their support document: they are grouped
+// by (type, number), and a group carries no sustento code, authorization,
+// taxes, totals or payments; its date is optional, so those come back empty.
+//
+// A 2.0.0 support document's printed totalSinImpuestos is not kept: when it
+// differs from SupportDocument.Subtotal() (the example of annex 10 has an ICE
+// inside the VAT base without an entry of its own) Unmodeled holds
+// "note:withholding-support-subtotal-differs". SupportDocument.Tip of an
+// invoice is inferred from an excess of importeTotal (the XML does not print
+// it), so a rounding excess reads as a tip: it cannot be told from a real one.
+//
+// Reproducible reports whether issuing the parsed value again reproduces what
+// was read: Unmodeled is empty and the value passes Validate.
 func ParseWithholding(data []byte) (*ParsedWithholding, error) {
-	w, info, err := parseWithholding(data)
+	w, info, unmodeled, err := parseWithholding(data)
 	if err != nil {
 		return nil, fmt.Errorf("no se pudo leer la retención: %w", err)
 	}
-	return &ParsedWithholding{Withholding: w, Authorization: info}, nil
+	return &ParsedWithholding{Withholding: w, Authorization: info, Unmodeled: unmodeled}, nil
 }
 
 // ParsedWithholding is a withholding certificate read from its XML. Its
@@ -57,32 +66,42 @@ type ParsedWithholding struct {
 	Withholding Withholding
 	// Authorization is nil for a bare receipt.
 	Authorization *AuthorizationInfo
+	// Unmodeled lists, in document order and without repeats, what the receipt
+	// carries and the library does not model: the path of every element outside
+	// the reader's known set (the local names of the elements below the root
+	// joined with "/", the root itself omitted; only the outermost element of a
+	// subtree), then, after the paths, notes (always with the "note:" prefix)
+	// for what is read but would not be issued again as it was. It is nil for
+	// every receipt the library issues. When it is not empty, issuing the parsed
+	// value again does not reproduce the receipt. The paths and the notes are
+	// described in unmodeled.go.
+	Unmodeled []string
 }
 
-func parseWithholding(data []byte) (Withholding, *AuthorizationInfo, error) {
+func parseWithholding(data []byte) (Withholding, *AuthorizationInfo, []string, error) {
 	var doc readWithholding
 	env, err := decodeReceipt(data, &doc)
 	if err != nil {
-		return Withholding{}, nil, err
+		return Withholding{}, nil, nil, err
 	}
 	const wrongType = "el XML no es un comprobante de retención (07)"
 	if doc.XMLName.Local != "comprobanteRetencion" {
-		return Withholding{}, nil, errors.New(wrongType)
+		return Withholding{}, nil, nil, errors.New(wrongType)
 	}
 	r, err := readTributaria(doc.InfoTributaria, DocWithholding, wrongType)
 	if err != nil {
-		return Withholding{}, nil, err
+		return Withholding{}, nil, nil, err
 	}
 	wi := doc.InfoCompRetencion
 	if wi == nil {
-		return Withholding{}, nil, errors.New("falta infoCompRetencion")
+		return Withholding{}, nil, nil, errors.New("falta infoCompRetencion")
 	}
 	w := Withholding{Header: r.header, Issuer: r.issuer, Additional: readAdditional(doc.InfoAdicional)}
 	if w.Header.IssueDate, err = readDate(wi.FechaEmision); err != nil {
-		return Withholding{}, nil, err
+		return Withholding{}, nil, nil, err
 	}
 	if w.FiscalPeriod, err = readPeriod(wi.PeriodoFiscal); err != nil {
-		return Withholding{}, nil, err
+		return Withholding{}, nil, nil, err
 	}
 	w.Issuer.EstablishmentAddress = trim(wi.DirEstablecimiento)
 	w.Issuer.SpecialTaxpayerNumber = trim(wi.ContribuyenteEspecial)
@@ -90,12 +109,27 @@ func parseWithholding(data []byte) (Withholding, *AuthorizationInfo, error) {
 	w.Supplier = Party{IDType: IDType(trim(wi.TipoIdentificacionSujetoRetenido)), ID: trim(wi.IdentificacionSujetoRetenido),
 		Name: trim(wi.RazonSocialSujetoRetenido), RelatedParty: trim(wi.ParteRel) == "SI"}
 	w.SupplierKind = SupplierKind(trim(wi.TipoSujetoRetenido))
+	var notes []string
+	// parteRel only exists in 2.0.0, the version that is re-issued.
+	if tributariaNotKept(doc.InfoTributaria) || notYesNo(wi.ObligadoContabilidad) ||
+		len(doc.DocsSustento) > 0 && notYesNo(wi.ParteRel) {
+		notes = append(notes, UnmodeledNoteValueNotKept)
+	}
 	switch {
 	case len(doc.DocsSustento) > 0:
+		if len(doc.Impuestos) > 0 {
+			notes = append(notes, UnmodeledNoteWithholdingImpuestosBesideDocsSustento)
+		}
 		for _, d := range doc.DocsSustento {
 			var s SupportDocument
 			if s, err = readSupportV200(d); err != nil {
 				break
+			}
+			if supportSubtotalDiffers(d.TotalSinImpuestos, s) {
+				notes = append(notes, UnmodeledNoteWithholdingSupportSubtotal)
+			}
+			if supportNotKept(d) {
+				notes = append(notes, UnmodeledNoteValueNotKept)
 			}
 			w.Supports = append(w.Supports, s)
 		}
@@ -105,13 +139,13 @@ func parseWithholding(data []byte) (Withholding, *AuthorizationInfo, error) {
 		err = errors.New("la retención no tiene documento de sustento")
 	}
 	if err != nil {
-		return Withholding{}, nil, err
+		return Withholding{}, nil, nil, err
 	}
 	info, err := env.info(r)
 	if err != nil {
-		return Withholding{}, nil, err
+		return Withholding{}, nil, nil, err
 	}
-	return w, info, nil
+	return w, info, unmodeledElements(env, knownWithholding, notes...), nil
 }
 
 // readSupportV200 reads a 2.0.0 docSustento: its taxes (VAT of table 17, ICE
@@ -155,8 +189,17 @@ func readSupportV200(d xmlDocSustento) (SupportDocument, error) {
 				return SupportDocument{}, fmt.Errorf("la tarifa de IVA no es válida: %q", tarifa)
 			}
 		}
-		s.Taxes = append(s.Taxes, SupportTax{Kind: kind, Code: trim(t.CodigoPorcentaje), Base: base, Amount: value})
+		tax := Tax{Kind: kind, Code: trim(t.CodigoPorcentaje), Base: base, Amount: value}
+		// The rate is read for ICE and IRBPNR; the VAT has the one of its
+		// code, so its Rate stays zero.
+		if kind != TaxVAT {
+			if tax.Rate, err = readAmount(t.Tarifa); err != nil {
+				return SupportDocument{}, err
+			}
+		}
+		s.Taxes = append(s.Taxes, tax)
 	}
+	s.Tip = readSupportTip(s)
 	for _, p := range d.Pagos {
 		amount, err := readAmount(p.Total)
 		if err != nil {
@@ -174,15 +217,41 @@ func readSupportV200(d xmlDocSustento) (SupportDocument, error) {
 	return s, nil
 }
 
+// readSupportTip explains the part of importeTotal above the VAT bases plus
+// the VAT plus the IRBPNR of an invoice as its tip (the XML does not print
+// it): only a positive excess of 2 decimals, up to 10 % of the subtotal.
+// Anything else is no tip and the document does not validate.
+func readSupportTip(s SupportDocument) decimal.Decimal {
+	if s.DocType != DocInvoice {
+		return decimal.Zero
+	}
+	var sum decimal.Decimal
+	for _, t := range s.Taxes {
+		switch t.Kind {
+		case TaxVAT:
+			sum = sum.Add(t.Base).Add(t.Amount)
+		case TaxIRBPNR:
+			sum = sum.Add(t.Amount)
+		}
+	}
+	excess := s.Total.Sub(sum)
+	if !excess.IsPositive() || tooManyDecimals(excess, moneyPlaces) || excess.GreaterThan(s.Subtotal().Mul(maxTipRate)) {
+		return decimal.Zero
+	}
+	return excess
+}
+
 // readSupportsV100 groups the 1.0.0 taxes by support document (type and
 // number), in order of appearance; each group is a SupportDocument with its
 // lines.
 func readSupportsV100(taxes []readTaxV100) ([]SupportDocument, error) {
 	var out []SupportDocument
+	index := map[[2]string]int{} // (type, number) -> position in out
 	for _, t := range taxes {
 		docType, number := DocType(trim(t.CodDocSustento)), readDocumentNumber(t.NumDocSustento)
-		k := slices.IndexFunc(out, func(s SupportDocument) bool { return s.DocType == docType && s.Number == number })
-		if k < 0 {
+		key := [2]string{string(docType), number}
+		k, found := index[key]
+		if !found {
 			s := SupportDocument{DocType: docType, Number: number}
 			// The date is optional in 1.0.0: an empty one stays zero.
 			if date := trim(t.FechaEmisionDocSustento); date != "" {
@@ -193,6 +262,7 @@ func readSupportsV100(taxes []readTaxV100) ([]SupportDocument, error) {
 			}
 			out = append(out, s)
 			k = len(out) - 1
+			index[key] = k
 		}
 		l, err := readWithholdingLine(t.xmlRetencion)
 		if err != nil {
@@ -203,6 +273,32 @@ func readSupportsV100(taxes []readTaxV100) ([]SupportDocument, error) {
 	return out, nil
 }
 
+// supportNotKept reports the payment-location fields of a docSustento that
+// re-issuing prints differently: the foreign-payment fields beside a local
+// payment (they are dropped), a pagoLocExt that is neither 01 nor 02, and a SI/NO
+// flag that is something else. pagExtSujRetNorLeg is only printed without a
+// double-taxation treaty.
+func supportNotKept(d xmlDocSustento) bool {
+	switch trim(d.PagoLocExt) {
+	case "01":
+		for _, f := range []string{d.TipoRegi, d.PaisEfecPago, d.AplicConvDobTrib, d.PagExtSujRetNorLeg, d.PagoRegFis} {
+			if trim(f) != "" {
+				return true
+			}
+		}
+		return false
+	case "02":
+		if notYesNo(d.AplicConvDobTrib, d.PagoRegFis) {
+			return true
+		}
+		if trim(d.AplicConvDobTrib) == "SI" {
+			return trim(d.PagExtSujRetNorLeg) != ""
+		}
+		return notYesNo(d.PagExtSujRetNorLeg)
+	}
+	return true
+}
+
 func readWithholdingLine(r xmlRetencion) (WithholdingLine, error) {
 	l := WithholdingLine{Code: trim(r.CodigoRetencion)}
 	switch trim(r.Codigo) {
@@ -210,8 +306,10 @@ func readWithholdingLine(r xmlRetencion) (WithholdingLine, error) {
 		l.Tax = WithholdingRenta
 	case "2":
 		l.Tax = WithholdingIVA
+	case "6":
+		l.Tax = WithholdingISD
 	default:
-		return WithholdingLine{}, fmt.Errorf("el impuesto retenido no es renta ni IVA: %q", trim(r.Codigo))
+		return WithholdingLine{}, fmt.Errorf("el impuesto retenido no es renta, IVA ni ISD: %q", trim(r.Codigo))
 	}
 	var err error
 	if l.Base, err = readAmount(r.BaseImponible); err != nil {

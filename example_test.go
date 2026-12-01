@@ -141,19 +141,143 @@ func ExampleDebitNoteXML() {
 		ModifiedNumber: "001-001-000000123", // the invoice it charges
 		ModifiedDate:   exampleDate,
 		Reasons: []sri.DebitReason{
-			{Reason: "Intereses por mora", Amount: decimal.RequireFromString("10.00"), VAT: sri.VAT15},
-			{Reason: "Gastos de cobranza", Amount: decimal.RequireFromString("5.00"), VAT: sri.VAT0},
+			{Reason: "Intereses por mora", Amount: decimal.RequireFromString("50.00")},
+			{Reason: "Gastos de cobranza", Amount: decimal.RequireFromString("20.00")},
 		},
-		Payments: []sri.Payment{{Method: "20", Amount: decimal.RequireFromString("16.50")}},
+		// The VAT breakdown belongs to the document, not to a reason: one entry
+		// per rate, and the bases must add up to the reasons (plus any ICE).
+		VAT: []sri.VATBase{
+			{Code: sri.VAT15, Base: decimal.RequireFromString("50.00")},
+			{Code: sri.VAT0, Base: decimal.RequireFromString("20.00")},
+		},
+		Payments: []sri.Payment{{Method: "20", Amount: decimal.RequireFromString("77.50")}},
 	}
 	built, err := sri.DebitNoteXML(note)
 	if err != nil {
 		fmt.Println(err)
 		return
 	}
-	fmt.Println(note.Totals().Total, strings.Contains(string(built.XML), "<notaDebito"))
+	fmt.Println(note.Totals().Total.StringFixed(2), strings.Contains(string(built.XML), "<notaDebito"))
 	// Output:
-	// 16.5 true
+	// 77.50 true
+}
+
+// ICE and IRBPNR are given by the caller (kind, code, rate, base and value);
+// the ICE joins the VAT base, the IRBPNR does not.
+func ExampleInvoiceXML_ice() {
+	inv := exampleInvoice()
+	inv.Lines = []sri.Line{{
+		Code: "BEB01", Description: "Bebida alcohólica",
+		Quantity: decimal.RequireFromString("10"), UnitPrice: decimal.RequireFromString("2.00"),
+		VAT: sri.VAT15,
+		OtherTaxes: []sri.Tax{
+			{Kind: sri.TaxICE, Code: "3054", Rate: decimal.RequireFromString("10"),
+				Base: decimal.RequireFromString("20.00"), Amount: decimal.RequireFromString("2.00")},
+			{Kind: sri.TaxIRBPNR, Code: sri.IRBPNRCode, Rate: decimal.RequireFromString("0.02"),
+				Base: decimal.RequireFromString("10.00"), Amount: decimal.RequireFromString("0.20")},
+		},
+	}, {
+		Code: "SERV01", Description: "Servicio de consultoría",
+		Quantity: decimal.RequireFromString("1"), UnitPrice: decimal.RequireFromString("10.00"),
+		VAT: sri.VAT15,
+	}}
+	inv.Payments = []sri.Payment{{Method: "20", Amount: decimal.RequireFromString("37.00")}}
+	if _, err := sri.InvoiceXML(inv); err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(inv.Totals().Total.StringFixed(2))
+	// Output:
+	// 37.00
+}
+
+// An export invoice: the buyer has a foreign identification and the charges
+// (freight, insurance, customs, other) enter the total.
+func ExampleInvoiceXML_export() {
+	inv := exampleInvoice()
+	inv.Buyer = sri.Party{IDType: sri.IDForeign, ID: "EXT12345", Name: "IMPORTADORA DE PRUEBA LLC"}
+	inv.Lines = []sri.Line{{
+		Code: "CACAO", Description: "Cacao en grano", Unit: "KG",
+		Quantity: decimal.RequireFromString("100"), UnitPrice: decimal.RequireFromString("12.50"),
+		VAT: sri.VAT0,
+	}}
+	inv.Export = &sri.Export{
+		Incoterm: "FOB", TotalIncoterm: "FOB", IncotermPlace: "GUAYAQUIL",
+		LoadingPort: "GUAYAQUIL", DestinationPort: "MIAMI",
+		OriginCountry: "593", DestinationCountry: "110", AcquisitionCountry: "110",
+		Freight: decimal.RequireFromString("100.00"), Insurance: decimal.RequireFromString("20.00"),
+		OtherTransport: decimal.RequireFromString("5.00"),
+	}
+	inv.Payments = []sri.Payment{{Method: "20", Amount: decimal.RequireFromString("1375.00")}}
+	if _, err := sri.InvoiceXML(inv); err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(inv.Totals().Total.StringFixed(2))
+	// Output:
+	// 1375.00
+}
+
+// A reimbursement voucher (comprobante de reembolso) inside an invoice. The
+// supplier's payment country is required; the document total is not tied to
+// the vouchers.
+func ExampleReimbursementTotals() {
+	vouchers := []sri.Reimbursement{{
+		SupplierIDType: sri.IDRUC, SupplierID: "1790000000001", SupplierKind: sri.SupplierCompany,
+		Country: "593", DocType: sri.DocInvoice, Number: "001-002-000000045",
+		IssueDate: exampleDate, Authorization: "1111111111",
+		Taxes: []sri.Tax{{
+			Kind: sri.TaxVAT, Code: string(sri.VAT15),
+			Base: decimal.RequireFromString("100.00"), Amount: decimal.RequireFromString("15.00"),
+		}},
+	}}
+	inv := exampleInvoice()
+	inv.Lines = []sri.Line{{
+		Code: "R-001", Description: "Reembolso de gastos",
+		Quantity: decimal.RequireFromString("1"), UnitPrice: decimal.RequireFromString("115.00"),
+		VAT: sri.VATNotSubject,
+	}}
+	inv.Payments = []sri.Payment{{Method: "20", Amount: decimal.RequireFromString("115.00")}}
+	inv.Reimbursements = vouchers
+	if _, err := sri.InvoiceXML(inv); err != nil {
+		fmt.Println(err)
+		return
+	}
+	base, tax := sri.ReimbursementTotals(vouchers)
+	fmt.Println(base.StringFixed(2), tax.StringFixed(2))
+	// Output:
+	// 100.00 15.00
+}
+
+func ExampleCountries() {
+	fmt.Println(sri.Countries()["593"], sri.ValidCountry("593"), sri.ValidCountry("000"))
+	// Output:
+	// ECUADOR true false
+}
+
+// A read document lists what the library does not model in Unmodeled. The
+// rule for callers: if !Reproducible(), do not issue the parsed value again.
+func ExampleParsedInvoice_Reproducible() {
+	built, _ := sri.InvoiceXML(exampleInvoice())
+	parsed, err := sri.ParseInvoice(built.XML)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(parsed.Reproducible(), parsed.Unmodeled)
+
+	// An element of the schema the library does not model (here a subsidy).
+	withSubsidy := strings.Replace(string(built.XML), "<totalDescuento>",
+		"<totalSubsidio>1.00</totalSubsidio><totalDescuento>", 1)
+	parsed, err = sri.ParseInvoice([]byte(withSubsidy))
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(parsed.Reproducible(), parsed.Unmodeled)
+	// Output:
+	// true []
+	// false [infoFactura/totalSubsidio]
 }
 
 func ExamplePurchaseSettlementXML() {
@@ -231,7 +355,7 @@ func ExampleWithholdingXML() {
 		Supports: []sri.SupportDocument{{
 			DocType: sri.DocInvoice, Number: "001-001-000000050", IssueDate: exampleDate,
 			SustentoCode: "01",
-			Taxes: []sri.SupportTax{{
+			Taxes: []sri.Tax{{
 				Kind: sri.TaxVAT, Code: string(sri.VAT15),
 				Base: decimal.RequireFromString("100.00"), Amount: decimal.RequireFromString("15.00"),
 			}},
@@ -261,8 +385,8 @@ func ExampleSettleCreditVAT() {
 	vat, ok := sri.SettleCreditVAT(sri.VAT15,
 		decimal.RequireFromString("33.33"), decimal.RequireFromString("5.00"),
 		decimal.RequireFromString("33.33"))
-	fmt.Println(vat, ok)
 	// Pass it on the note: sri.CreditNote{ExactVAT: []sri.VATAmount{{Code: sri.VAT15, Amount: vat}}}
+	fmt.Println(vat, ok)
 	// Output:
 	// 5 true
 }
@@ -370,6 +494,19 @@ func Example_migration() {
 	inv.Lines = []sri.Line{line}
 	t := inv.Totals()
 	fmt.Println(t.VATBase(sri.VAT15), t.VATBase(sri.VAT0), t.VATOf(sri.VAT15))
+
+	// SupportDocument.Subtotal0, Subtotal15 and IVA became Taxes []sri.Tax (one
+	// entry per VAT code); the debit note's VAT breakdown is DebitNote.VAT.
+	support := sri.SupportDocument{Taxes: []sri.Tax{
+		{Kind: sri.TaxVAT, Code: string(sri.VAT0), Base: decimal.RequireFromString("20.00")},
+		{Kind: sri.TaxVAT, Code: string(sri.VAT15), Base: decimal.RequireFromString("80.00"), Amount: decimal.RequireFromString("12.00")},
+	}}
+	fmt.Println(support.Subtotal())
+
+	// The payment names are the official ones of table 24.
+	fmt.Println(sri.PaymentMethods()["01"])
 	// Output:
 	// 10 0 1.5
+	// 100
+	// SIN UTILIZACION DEL SISTEMA FINANCIERO
 }

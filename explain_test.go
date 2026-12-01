@@ -89,7 +89,9 @@ func TestExplainFor(t *testing.T) {
 		dnBuyer    = "Corrige la identificación del comprador y emite la nota de débito de nuevo."
 		dnDoc      = "Revisa el número y la fecha de la factura que modifica y emite la nota de débito de nuevo."
 		psSupplier = "Corrige la identificación del proveedor y emite la liquidación de compra de nuevo."
-		sw         = "Es un error del sistema que genera el comprobante: repórtalo a quien le da soporte, con el mensaje original del SRI."
+		sw52       = "Es un error de cálculo del sistema que genera el comprobante: repórtalo a quien le da soporte, con el mensaje original del SRI."
+		invRelated = "Revisa el número y la fecha de la guía de remisión y de los comprobantes de reembolso de la factura y emítela de nuevo. Si la factura no trae ninguno, es un error del sistema que genera el comprobante: repórtalo a quien le da soporte, con el mensaje original del SRI."
+		psRelated  = "Revisa el tipo, el número y la fecha de los comprobantes de reembolso de la liquidación de compra y emítela de nuevo. Si no trae ninguno, es un error del sistema que genera el comprobante: repórtalo a quien le da soporte, con el mensaje original del SRI."
 		dgTitle    = "El SRI no reconoce la identificación del transportista o de un destinatario"
 		dgCp       = "Corrige la identificación del transportista o del destinatario y emite la guía de remisión de nuevo."
 		dgDoc      = "Revisa el tipo, el número y la fecha del documento de sustento y emite la guía de remisión de nuevo."
@@ -103,8 +105,11 @@ func TestExplainFor(t *testing.T) {
 		{DocInvoice, "59", "buyer", "La identificación del comprador no es válida para el SRI", "Corrige la identificación del comprador y emite la factura de nuevo."},
 		{DocInvoice, "62", "buyer", "La identificación del comprador no es válida para el SRI", "Corrige la identificación del comprador y emite la factura de nuevo."},
 		{DocInvoice, "69", "buyer", "La identificación del comprador no es válida para el SRI", "Corrige la identificación del comprador y emite la factura de nuevo."},
-		{DocInvoice, "64", "support", "El SRI no reconoce el documento relacionado", "Es un error del sistema que genera el comprobante: repórtalo a quien le da soporte, con el mensaje original del SRI."},
-		{DocInvoice, "68", "support", "El SRI no reconoce el documento relacionado", "Es un error del sistema que genera el comprobante: repórtalo a quien le da soporte, con el mensaje original del SRI."},
+		{DocInvoice, "64", "document", "El SRI no reconoce el documento relacionado", invRelated},
+		{DocInvoice, "68", "document", "El SRI no reconoce el documento relacionado", invRelated},
+		{DocInvoice, "52", "document", "Los valores del comprobante no cuadran", "Revisa primero los valores que das tú: el ICE y el IRBPNR de cada ítem y de los totales. Corrígelos y emite la factura de nuevo. Si todo cuadra, es un error del sistema que genera el comprobante: repórtalo a quien le da soporte, con el mensaje original del SRI."},
+		{DocCreditNote, "52", "document", "Los valores del comprobante no cuadran", "Revisa primero los valores que das tú: el ICE y el IRBPNR de cada ítem y el IVA exacto (ExactVAT) de la nota. Corrígelos y emite la nota de crédito de nuevo. Si todo cuadra, es un error del sistema que genera el comprobante: repórtalo a quien le da soporte, con el mensaje original del SRI."},
+		{DocDebitNote, "52", "document", "Los valores del comprobante no cuadran", "Revisa primero los valores que das tú: las bases del desglose de IVA y el ICE y el IRBPNR de la nota. Corrígelos y emite la nota de débito de nuevo. Si todo cuadra, es un error del sistema que genera el comprobante: repórtalo a quien le da soporte, con el mensaje original del SRI."},
 		{DocCreditNote, "59", "buyer", "La identificación del comprador no es válida para el SRI", "Corrige la identificación del comprador y emite la nota de crédito de nuevo. Si la identificación está mal en la factura que modifica, anula esa factura en el portal del SRI."},
 		{DocCreditNote, "62", "buyer", "La identificación del comprador no es válida para el SRI", "Corrige la identificación del comprador y emite la nota de crédito de nuevo. Si la identificación está mal en la factura que modifica, anula esa factura en el portal del SRI."},
 		{DocCreditNote, "69", "buyer", "La identificación del comprador no es válida para el SRI", "Corrige la identificación del comprador y emite la nota de crédito de nuevo. Si la identificación está mal en la factura que modifica, anula esa factura en el portal del SRI."},
@@ -124,8 +129,9 @@ func TestExplainFor(t *testing.T) {
 		{DocPurchaseSettlement, "59", "supplier", "El SRI no encontró la identificación del proveedor", psSupplier},
 		{DocPurchaseSettlement, "62", "supplier", "La identificación del proveedor es incorrecta", psSupplier},
 		{DocPurchaseSettlement, "69", "supplier", "El RUC del proveedor no existe en el SRI", psSupplier},
-		{DocPurchaseSettlement, "64", "support", "El SRI no reconoce el documento relacionado", sw},
-		{DocPurchaseSettlement, "68", "support", "El SRI no reconoce el documento relacionado", sw},
+		{DocPurchaseSettlement, "64", "document", "El SRI no reconoce el documento relacionado", psRelated},
+		{DocPurchaseSettlement, "68", "document", "El SRI no reconoce el documento relacionado", psRelated},
+		{DocPurchaseSettlement, "52", "support", "Los valores del comprobante no cuadran", sw52},
 		{DocDeliveryGuide, "59", "counterparty", dgTitle, dgCp},
 		{DocDeliveryGuide, "62", "counterparty", dgTitle, dgCp},
 		{DocDeliveryGuide, "69", "counterparty", dgTitle, dgCp},

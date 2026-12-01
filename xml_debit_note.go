@@ -43,8 +43,9 @@ type xmlDebitReason struct {
 // returns the ValidationErrors of Validate and no XML. When Header.AccessKey
 // is empty a key is generated with a random numeric code (crypto/rand).
 //
-// The VAT is printed once per code (impuestos), computed from the reasons as
-// if each were an item of quantity 1; valorTotal is the total with VAT.
+// The impuestos print the ICE (with the rate given), the VAT once per entry
+// of n.VAT in the order of table 17 over the base given, then the IRBPNR;
+// valorTotal is the total with all of them.
 // ModifiedDate is printed as a calendar date in its own location.
 func DebitNoteXML(n DebitNote) (Built, error) {
 	if err := n.Validate(); err != nil {
@@ -73,7 +74,14 @@ func DebitNoteXML(n DebitNote) (Built, error) {
 			ValorTotal:                  totals.Total.StringFixed(2),
 		},
 	}
+	rates := map[[2]string]string{}
+	for _, o := range n.OtherTaxes {
+		rates[[2]string{string(o.Kind), o.Code}] = o.Rate.String()
+	}
 	for _, t := range taxTotals(totals) {
+		if t.Codigo != vatTaxCode { // ICE and IRBPNR print the rate given
+			t.Tarifa = rates[[2]string{t.Codigo, t.CodigoPorcentaje}]
+		}
 		doc.InfoNotaDebito.Impuestos = append(doc.InfoNotaDebito.Impuestos, xmlLineTax{
 			Codigo: t.Codigo, CodigoPorcentaje: t.CodigoPorcentaje, Tarifa: t.Tarifa, BaseImponible: t.BaseImponible, Valor: t.Valor,
 		})

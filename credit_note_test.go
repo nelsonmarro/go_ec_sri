@@ -66,9 +66,9 @@ func TestCreditNoteValidate(t *testing.T) {
 		{"unknown code 9", func(c *CreditNote) { c.Lines[0].VAT = VATCode("9") }, []string{"lines[0].vat line_tax_rate_unsupported"}},
 		{"percent 15 is not a code", func(c *CreditNote) { c.Lines[0].VAT = VATCode("15") }, []string{"lines[0].vat line_tax_rate_unsupported"}},
 		{"empty vat", func(c *CreditNote) { c.Lines[0].VAT = "" }, []string{"lines[0].vat line_tax_rate_unsupported"}},
-		{"other taxes cannot be issued", func(c *CreditNote) {
-			c.Lines[0].OtherTaxes = []LineTax{{Kind: TaxICE, Code: "3011", Rate: dec("10"), Base: dec("10"), Amount: dec("1")}}
-		}, []string{"lines[0].other_taxes line_other_tax_unsupported"}},
+		{"an ICE is accepted on a credit note", func(c *CreditNote) {
+			c.Lines[0].OtherTaxes = []Tax{{Kind: TaxICE, Code: "3011", Rate: dec("10"), Base: dec("10"), Amount: dec("1")}}
+		}, nil},
 		{"additional fields are checked", func(c *CreditNote) { c.Additional[0].Value = "" }, []string{"additional[0] additional_field_invalid"}},
 		{"a credit note has no payments", func(c *CreditNote) {}, nil},
 	}
@@ -107,6 +107,54 @@ func TestCreditNoteExactVATValidate(t *testing.T) {
 			if tt.lines != nil {
 				cn.Lines = tt.lines
 			}
+			assert.Equal(t, tt.want, problems(t, cn.Validate()))
+		})
+	}
+}
+
+func TestCreditNoteTotalsForEveryVATCode(t *testing.T) {
+	cases := []struct {
+		code       VATCode
+		vat, total string
+	}{
+		{VAT0, "0.00", "100.00"}, {VAT12, "12.00", "112.00"}, {VAT14, "14.00", "114.00"},
+		{VAT15, "15.00", "115.00"}, {VAT5, "5.00", "105.00"}, {VATNotSubject, "0.00", "100.00"},
+		{VATExempt, "0.00", "100.00"}, {VATDifferentiated, "8.00", "108.00"}, {VAT13, "13.00", "113.00"},
+	}
+	for _, c := range cases {
+		t.Run(string(c.code), func(t *testing.T) {
+			cn := sampleCreditNote()
+			cn.Lines = []Line{line("1", "100.00", "0", c.code)}
+			tot := cn.Totals()
+			assert.Equal(t, c.vat, tot.VATOf(c.code).StringFixed(2))
+			assert.Equal(t, c.total, tot.Total.StringFixed(2))
+		})
+	}
+}
+
+func iceCreditNote() CreditNote {
+	cn := sampleCreditNote()
+	cn.Lines = otherTaxesLines()
+	return cn
+}
+
+func TestCreditNoteWithICEAndIRBPNR(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(*CreditNote)
+		want   []string
+	}{
+		{"the reference case validates", func(c *CreditNote) {}, nil},
+		{"exact VAT one cent above the base with ICE", func(c *CreditNote) { c.ExactVAT = []VATAmount{{VAT15, dec("4.81")}} }, nil},
+		{"exact VAT two cents above the base with ICE", func(c *CreditNote) { c.ExactVAT = []VATAmount{{VAT15, dec("4.82")}} }, []string{"exact_vat[0].amount credit_note_vat_out_of_range"}},
+		{"exact VAT of the base without ICE is out of range", func(c *CreditNote) { c.ExactVAT = []VATAmount{{VAT15, dec("4.50")}} }, []string{"exact_vat[0].amount credit_note_vat_out_of_range"}},
+		{"an invalid ICE", func(c *CreditNote) { c.Lines[0].OtherTaxes[0].Code = "3A54" }, []string{"lines[0].other_taxes[0] other_tax_invalid"}},
+		{"an invalid IRBPNR rate", func(c *CreditNote) { c.Lines[0].OtherTaxes[1].Rate = dec("0.025") }, []string{"lines[0].other_taxes[1] other_tax_invalid"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cn := iceCreditNote()
+			tt.mutate(&cn)
 			assert.Equal(t, tt.want, problems(t, cn.Validate()))
 		})
 	}

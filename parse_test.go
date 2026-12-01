@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -70,8 +71,7 @@ func assertInfo(t *testing.T, info *AuthorizationInfo, number string, date time.
 //   - Party.Email and Party.Phone are not printed (callers add them as
 //     additional fields, which come back in Additional);
 //   - an empty item code comes back as GEN, a final consumer's name as
-//     CONSUMIDOR FINAL and a RIMPE negocio popular as RimpeEntrepreneur (the
-//     schema has one legend for both);
+//     CONSUMIDOR FINAL;
 //   - decimals keep the scale printed in the XML (2 comes back as 2.000000),
 //     equal in value.
 func TestParseRoundTrip(t *testing.T) {
@@ -150,6 +150,32 @@ func TestParseRoundTrip(t *testing.T) {
 	})
 }
 
+// The support document with VAT, ICE and IRBPNR comes back field by field,
+// with the rates of the ICE and the IRBPNR, and issues the same bytes again.
+func TestParseWithholdingICERoundTrip(t *testing.T) {
+	in := goldenWithholdingICE()
+	golden := readGolden(t, "withholding_07_ice.golden.xml")
+	got, _, err := withholdingOf(ParseWithholding(golden))
+	require.NoError(t, err)
+	require.Len(t, got.Supports, 1)
+	s := got.Supports[0]
+	require.Len(t, s.Taxes, 3)
+	for i, want := range in.Supports[0].Taxes {
+		assert.Equal(t, want.Kind, s.Taxes[i].Kind, i)
+		assert.Equal(t, want.Code, s.Taxes[i].Code, i)
+		assert.True(t, want.Rate.Equal(s.Taxes[i].Rate), "rate %d: %s", i, s.Taxes[i].Rate)
+		assert.True(t, want.Base.Equal(s.Taxes[i].Base), "base %d", i)
+		assert.True(t, want.Amount.Equal(s.Taxes[i].Amount), "amount %d", i)
+	}
+	assertDec(t, "37.00", s.Total)
+	assertDec(t, "30.00", s.Subtotal())
+	assert.Equal(t, "001-001-000000045", s.Number)
+	assert.NoError(t, got.Validate())
+	again, err := WithholdingXML(got)
+	require.NoError(t, err)
+	assert.Equal(t, string(golden), string(again.XML), "the same bytes again")
+}
+
 // Every field the builders print comes back, with the optional ones set.
 func TestParseRoundTripOptionalFields(t *testing.T) {
 	inv := goldenInvoice()
@@ -198,7 +224,6 @@ func TestParseAsymmetries(t *testing.T) {
 	inv.Buyer = Party{IDType: IDFinalConsumer, ID: FinalConsumerID, Name: "Juan", Email: "a@b.ec", Phone: "099"}
 	inv.Lines = inv.Lines[1:]
 	inv.Lines[0].Code = ""
-	inv.Issuer.Rimpe = RimpePopularBusiness
 	payAll(&inv)
 	b, err := InvoiceXML(inv)
 	require.NoError(t, err)
@@ -206,7 +231,25 @@ func TestParseAsymmetries(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, Party{IDType: IDFinalConsumer, ID: FinalConsumerID, Name: "CONSUMIDOR FINAL"}, got.Buyer, "email and phone are not printed")
 	assert.Equal(t, "GEN", got.Lines[0].Code)
-	assert.Equal(t, RimpeEntrepreneur, got.Issuer.Rimpe, "one legend for both regimes")
+}
+
+// The two annex 22 legends come back as the regime that printed them.
+func TestParseRimpeRoundTrip(t *testing.T) {
+	for _, regime := range []RimpeRegime{RimpeEntrepreneur, RimpePopularBusiness} {
+		inv := goldenInvoice()
+		inv.Issuer.Rimpe = regime
+		b, err := InvoiceXML(inv)
+		require.NoError(t, err)
+		got, _, err := invoiceOf(ParseInvoice(b.XML))
+		require.NoError(t, err)
+		assert.Equal(t, regime, got.Issuer.Rimpe)
+		again, err := InvoiceXML(got)
+		require.NoError(t, err)
+		assert.Equal(t, string(b.XML), string(again.XML), "re-issue is byte-identical")
+	}
+	got, _, err := invoiceOf(ParseInvoice(readGolden(t, "invoice_01_rimpe_popular.golden.xml")))
+	require.NoError(t, err)
+	assert.Equal(t, RimpePopularBusiness, got.Issuer.Rimpe)
 }
 
 // The bare goldens read like their envelopes, without authorization.
@@ -281,7 +324,7 @@ func TestParseWithholdingV200Envelope(t *testing.T) {
 		Supplier:     Party{IDType: IDRUC, ID: "1790000002001", Name: "NEGOCIO DE PRUEBA S.A."},
 		FiscalPeriod: ecDate(2026, 11, 1),
 		Supports: []SupportDocument{{DocType: DocInvoice, Number: "001-002-000000123", IssueDate: ecDate(2026, 11, 10), SustentoCode: "01",
-			Taxes: []SupportTax{{TaxVAT, "4", dec("33.33"), dec("4.99")}}, Total: dec("38.32"),
+			Taxes: []Tax{{Kind: TaxVAT, Code: "4", Base: dec("33.33"), Amount: dec("4.99")}}, Total: dec("38.32"),
 			Payments: []Payment{{Method: "20", Amount: dec("38.32")}},
 			Lines: []WithholdingLine{
 				{Tax: WithholdingRenta, Code: "312", Base: dec("33.33"), Percentage: dec("1.75"), Amount: dec("0.58")},
@@ -440,8 +483,8 @@ func TestParseErrors(t *testing.T) {
 			return []byte(doc[:strings.Index(doc, "<docsSustento>")] + doc[strings.Index(doc, "</docsSustento>")+len("</docsSustento>"):])
 		}, "no se pudo leer la retención: la retención no tiene documento de sustento"},
 		{"another withheld tax", wh, func(t *testing.T) []byte {
-			return replaceIn(t, wh, "<retencion><codigo>2</codigo>", "<retencion><codigo>6</codigo>")
-		}, `no se pudo leer la retención: el impuesto retenido no es renta ni IVA: "6"`},
+			return replaceIn(t, wh, "<retencion><codigo>2</codigo>", "<retencion><codigo>9</codigo>")
+		}, `no se pudo leer la retención: el impuesto retenido no es renta, IVA ni ISD: "9"`},
 		{"support tax 6", wh, func(t *testing.T) []byte {
 			return replaceIn(t, wh, "<codImpuestoDocSustento>2</codImpuestoDocSustento><codigoPorcentaje>0</codigoPorcentaje>", "<codImpuestoDocSustento>6</codImpuestoDocSustento><codigoPorcentaje>0</codigoPorcentaje>")
 		}, `no se pudo leer la retención: el documento de sustento tiene un impuesto que esta versión no lee: "6/0"`},
@@ -509,12 +552,94 @@ func TestParseInvoiceWithICEAndIRBPNR(t *testing.T) {
 	require.Len(t, p.Totals.OtherTaxes, 2)
 	assert.Equal(t, TaxTotal{Kind: TaxICE, Code: "3051", Base: dec("10.00"), Amount: dec("1.00")}, p.Totals.OtherTaxes[0])
 	assert.Equal(t, TaxTotal{Kind: TaxIRBPNR, Code: "5001", Base: dec("1.00"), Amount: dec("0.02")}, p.Totals.OtherTaxes[1])
-	// Validate recomputes without ICE, so the printed payment also mismatches.
-	assert.Equal(t, []string{"lines[0].other_taxes line_other_tax_unsupported"}, problems(t, p.Invoice.Validate()))
+	// The ICE and IRBPNR are read and recomputed: the receipt is valid as it is.
+	assert.NoError(t, p.Invoice.Validate())
 	validateXSD(t, invoiceXSD, readFile(t, "read", "factura_ice_irbpnr.xml"))
 }
 
-func taxesOf(taxes []LineTax) []string {
+// assertSameOtherTaxes compares the ICE and IRBPNR entries field by field,
+// the amounts with Equal.
+func assertSameOtherTaxes(t *testing.T, want, got []Tax) {
+	t.Helper()
+	require.Len(t, got, len(want))
+	for i := range want {
+		assert.Equal(t, want[i].Kind, got[i].Kind, "kind %d", i)
+		assert.Equal(t, want[i].Code, got[i].Code, "code %d", i)
+		assert.True(t, want[i].Rate.Equal(got[i].Rate), "rate %d: %s", i, got[i].Rate)
+		assert.True(t, want[i].Base.Equal(got[i].Base), "base %d: %s", i, got[i].Base)
+		assert.True(t, want[i].Amount.Equal(got[i].Amount), "amount %d: %s", i, got[i].Amount)
+	}
+}
+
+func assertSameTotals(t *testing.T, want, got Totals) {
+	t.Helper()
+	assert.True(t, want.Subtotal.Equal(got.Subtotal), "subtotal %s", got.Subtotal)
+	assert.True(t, want.IVA.Equal(got.IVA), "iva %s", got.IVA)
+	assert.True(t, want.Total.Equal(got.Total), "total %s", got.Total)
+	require.Len(t, got.VAT, len(want.VAT))
+	for i := range want.VAT {
+		assert.Equal(t, want.VAT[i].Code, got.VAT[i].Code)
+		assert.True(t, want.VAT[i].Base.Equal(got.VAT[i].Base), "vat base %s", got.VAT[i].Base)
+		assert.True(t, want.VAT[i].Amount.Equal(got.VAT[i].Amount), "vat amount %s", got.VAT[i].Amount)
+	}
+	require.Len(t, got.OtherTaxes, len(want.OtherTaxes))
+	for i := range want.OtherTaxes {
+		assert.Equal(t, want.OtherTaxes[i].Kind, got.OtherTaxes[i].Kind)
+		assert.Equal(t, want.OtherTaxes[i].Code, got.OtherTaxes[i].Code)
+		assert.True(t, want.OtherTaxes[i].Base.Equal(got.OtherTaxes[i].Base), "other base %s", got.OtherTaxes[i].Base)
+		assert.True(t, want.OtherTaxes[i].Amount.Equal(got.OtherTaxes[i].Amount), "other amount %s", got.OtherTaxes[i].Amount)
+	}
+	require.Len(t, got.Lines, len(want.Lines))
+	for i := range want.Lines {
+		assert.True(t, want.Lines[i].VATBase.Equal(got.Lines[i].VATBase), "line %d base %s", i, got.Lines[i].VATBase)
+		assert.True(t, want.Lines[i].IVA.Equal(got.Lines[i].IVA), "line %d iva %s", i, got.Lines[i].IVA)
+	}
+}
+
+// The ICE goldens read back into the same lines, totals and ICE entries.
+func TestParseICEGoldensRoundTrip(t *testing.T) {
+	t.Run("invoice", func(t *testing.T) {
+		in := goldenInvoiceICE()
+		p, err := ParseInvoice(readGolden(t, "invoice_01_ice.golden.xml"))
+		require.NoError(t, err)
+		require.Len(t, p.Invoice.Lines, 2)
+		for i, l := range in.Lines {
+			assertSameOtherTaxes(t, l.OtherTaxes, p.Invoice.Lines[i].OtherTaxes)
+			assert.Equal(t, l.VAT, p.Invoice.Lines[i].VAT)
+			assert.True(t, l.Quantity.Equal(p.Invoice.Lines[i].Quantity))
+			assert.True(t, l.UnitPrice.Equal(p.Invoice.Lines[i].UnitPrice))
+		}
+		assertSameTotals(t, in.Totals(), p.Totals)
+		assertDec(t, "37.00", p.Totals.Total)
+		require.Len(t, p.Invoice.Payments, 1)
+		assertDec(t, "37.00", p.Invoice.Payments[0].Amount)
+		assert.Equal(t, iceKey, p.Invoice.Header.AccessKey)
+		assert.NoError(t, p.Invoice.Validate())
+		again, err := InvoiceXML(p.Invoice)
+		require.NoError(t, err)
+		assert.Equal(t, string(readGolden(t, "invoice_01_ice.golden.xml")), string(again.XML), "re-issuing gives the same bytes")
+	})
+	t.Run("credit note", func(t *testing.T) {
+		in := goldenCreditNoteICE()
+		p, err := ParseCreditNote(readGolden(t, "credit_note_04_ice.golden.xml"))
+		require.NoError(t, err)
+		require.Len(t, p.CreditNote.Lines, 2)
+		for i, l := range in.Lines {
+			assertSameOtherTaxes(t, l.OtherTaxes, p.CreditNote.Lines[i].OtherTaxes)
+			assert.Equal(t, l.VAT, p.CreditNote.Lines[i].VAT)
+		}
+		assertSameTotals(t, in.Totals(), p.Totals)
+		assert.Equal(t, "Devolución", p.CreditNote.Reason)
+		assert.NoError(t, p.CreditNote.Validate())
+	})
+	t.Run("the authorized sample", func(t *testing.T) {
+		p, err := ParseInvoice(readFile(t, "authorized", "invoice_01_ice.xml"))
+		require.NoError(t, err)
+		assertSameOtherTaxes(t, goldenInvoiceICE().Lines[0].OtherTaxes, p.Invoice.Lines[0].OtherTaxes)
+	})
+}
+
+func taxesOf(taxes []Tax) []string {
 	var out []string
 	for _, x := range taxes {
 		out = append(out, string(x.Kind)+" "+x.Code+" "+x.Rate.String()+" "+x.Base.StringFixed(2)+" "+x.Amount.StringFixed(2))
@@ -786,9 +911,9 @@ func TestParseWithholdingV100SeveralSupportDocuments(t *testing.T) {
 	assert.Equal(t, DocType("03"), got.Supports[1].DocType)
 }
 
-// ICE and IRBPNR of a 2.0.0 support document are read but never validate.
-// The ICE sits between two VAT entries, so the assertions pin its index and
-// show the VAT entries around it still validate.
+// An ICE of a 2.0.0 support document is read with its rate. The ICE sits
+// between two VAT entries, so the assertions pin its index; the ICE is taken
+// off the subtotal and the document still validates.
 func TestParseWithholdingSupportICE(t *testing.T) {
 	const vatEnd = "</impuestoDocSustento>"
 	x := strings.Replace(string(readFile(t, "authorized", "withholding_07.xml")), vatEnd,
@@ -801,13 +926,10 @@ func TestParseWithholdingSupportICE(t *testing.T) {
 	assert.Equal(t, TaxICE, s.Taxes[1].Kind)
 	assert.Equal(t, TaxVAT, s.Taxes[2].Kind)
 	assertDec(t, "0.50", s.Taxes[1].Amount)
-	orig, _, err := withholdingOf(ParseWithholding(readFile(t, "authorized", "withholding_07.xml")))
-	require.NoError(t, err)
-	assert.True(t, s.Subtotal().Equal(orig.Supports[0].Subtotal()), "ICE is not in the subtotal")
-	probs := problems(t, got.Validate())
-	assert.Contains(t, probs, "supports[0].taxes[1] support_tax_invalid")
-	assert.NotContains(t, probs, "supports[0].taxes[0] support_tax_invalid", "the VAT entries still validate")
-	assert.NotContains(t, probs, "supports[0].taxes[2] support_tax_invalid", "the VAT entries still validate")
+	assertDec(t, "10", s.Taxes[1].Rate)
+	assertDec(t, "0", s.Taxes[0].Rate)
+	assertDec(t, "119.50", s.Subtotal())
+	assert.NoError(t, got.Validate(), "the ICE is part of the VAT bases, not of the total")
 }
 
 // In a 1.0.0 07 the same type and number with two different dates is one
@@ -832,8 +954,8 @@ func TestParseWithholdingV100SameSupportTwoDates(t *testing.T) {
 func TestParseWithholdingUnreadTaxes(t *testing.T) {
 	doc := string(readFile(t, "authorized", "withholding_07.xml"))
 	for name, c := range map[string][2]string{
-		"support tax 6":   {"<codImpuestoDocSustento>2</codImpuestoDocSustento>", "<codImpuestoDocSustento>6</codImpuestoDocSustento>"},
-		"withholding ISD": {"<retencion><codigo>1</codigo>", "<retencion><codigo>6</codigo>"},
+		"support tax 6":      {"<codImpuestoDocSustento>2</codImpuestoDocSustento>", "<codImpuestoDocSustento>6</codImpuestoDocSustento>"},
+		"withholding code 9": {"<retencion><codigo>1</codigo>", "<retencion><codigo>9</codigo>"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			require.Contains(t, doc, c[0])
@@ -883,4 +1005,516 @@ func TestParseForeignPaymentFlags(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, &ForeignPayment{Regime: RegimePreferential, Country: "110", DoubleTaxTreaty: true, SubjectToWithholding: false, PreferentialRegime: true},
 		got.Supports[0].ForeignPayment)
+}
+
+// The tip is not printed: reading the golden brings it back as the part of
+// importeTotal above the bases and the taxes, and the same bytes come out.
+func TestParseWithholdingTipRoundTrip(t *testing.T) {
+	in := goldenWithholdingTip()
+	golden := readGolden(t, "withholding_07_tip.golden.xml")
+	got, _, err := withholdingOf(ParseWithholding(golden))
+	require.NoError(t, err)
+	require.Len(t, got.Supports, 1)
+	s := got.Supports[0]
+	assertDec(t, "10.00", s.Tip)
+	assertDec(t, "125.00", s.Total)
+	assertDec(t, "100.00", s.Subtotal())
+	require.Len(t, s.Taxes, 1)
+	assert.Equal(t, in.Supports[0].Taxes[0].Code, s.Taxes[0].Code)
+	assertDec(t, "100.00", s.Taxes[0].Base)
+	assertDec(t, "15.00", s.Taxes[0].Amount)
+	assert.Equal(t, DocInvoice, s.DocType)
+	assert.Equal(t, "001-001-000000046", s.Number)
+	assert.NoError(t, got.Validate())
+	again, err := WithholdingXML(got)
+	require.NoError(t, err)
+	assert.Equal(t, string(golden), string(again.XML), "the same bytes again")
+}
+
+// The tip is inferred only on an invoice and only for a positive excess of
+// up to 10 % of the subtotal with 2 decimals; anything else stays unexplained.
+func TestParseWithholdingTipInference(t *testing.T) {
+	golden := string(readGolden(t, "withholding_07_tip.golden.xml"))
+	read := func(t *testing.T, mutate func(string) string) SupportDocument {
+		t.Helper()
+		x := mutate(golden)
+		require.NotEqual(t, golden, x, "the mutation changed nothing")
+		got, _, err := withholdingOf(ParseWithholding([]byte(x)))
+		require.NoError(t, err)
+		return got.Supports[0]
+	}
+	total := func(v string) func(string) string {
+		return func(x string) string {
+			return strings.Replace(x, "<importeTotal>125.00</importeTotal>", "<importeTotal>"+v+"</importeTotal>", 1)
+		}
+	}
+	t.Run("settlement with the excess", func(t *testing.T) {
+		got, _, err := withholdingOf(ParseWithholding([]byte(strings.Replace(golden, "<codDocSustento>01</codDocSustento>", "<codDocSustento>03</codDocSustento>", 1))))
+		require.NoError(t, err)
+		assertDec(t, "0", got.Supports[0].Tip)
+		assert.Contains(t, problems(t, got.Validate()), "supports[0].total support_totals_mismatch")
+	})
+	t.Run("excess over the limit", func(t *testing.T) {
+		s := read(t, total("125.01"))
+		assertDec(t, "0", s.Tip)
+		assertDec(t, "125.01", s.Total)
+	})
+	t.Run("no excess", func(t *testing.T) {
+		assertDec(t, "0", read(t, total("115.00")).Tip)
+	})
+	t.Run("total below the taxes", func(t *testing.T) {
+		assertDec(t, "0", read(t, total("114.00")).Tip)
+	})
+	t.Run("a cent of tip", func(t *testing.T) {
+		assertDec(t, "0.01", read(t, total("115.01")).Tip)
+	})
+}
+
+// adjustedNote is a credit note with the lines given and an ExactVAT.
+func adjustedNote(lines []Line, exact ...VATAmount) CreditNote {
+	cn := goldenCreditNote()
+	cn.Lines = lines
+	cn.ExactVAT = exact
+	return cn
+}
+
+func exactOf(t *testing.T, cn CreditNote) []string {
+	t.Helper()
+	b, err := CreditNoteXML(cn)
+	require.NoError(t, err)
+	p, err := ParseCreditNote(b.XML)
+	require.NoError(t, err)
+	var out []string
+	for _, e := range p.CreditNote.ExactVAT {
+		out = append(out, string(e.Code)+" "+e.Amount.String())
+	}
+	return out
+}
+
+// A credit note keeps the VAT it printed when it is one cent off the computed
+// one, so that re-issuing it gives the same document.
+func TestParseCreditNoteKeepsPrintedVAT(t *testing.T) {
+	one := []Line{line("1", "33.33", "0", VAT15)}
+	t.Run("one cent up and down re-issue the same bytes", func(t *testing.T) {
+		for _, amount := range []string{"5.01", "4.99"} {
+			cn := adjustedNote(one, VATAmount{Code: VAT15, Amount: dec(amount)})
+			b, err := CreditNoteXML(cn)
+			require.NoError(t, err)
+			p, err := ParseCreditNote(b.XML)
+			require.NoError(t, err)
+			require.Len(t, p.CreditNote.ExactVAT, 1, amount)
+			assert.Equal(t, VAT15, p.CreditNote.ExactVAT[0].Code)
+			assertDec(t, amount, p.CreditNote.ExactVAT[0].Amount)
+			assert.NoError(t, p.CreditNote.Validate())
+			again, err := CreditNoteXML(p.CreditNote)
+			require.NoError(t, err)
+			assert.Equal(t, string(b.XML), string(again.XML), amount)
+		}
+	})
+	t.Run("equal to the computed VAT leaves ExactVAT empty", func(t *testing.T) {
+		assert.Nil(t, exactOf(t, adjustedNote(one)))
+		assert.Nil(t, exactOf(t, adjustedNote(one, VATAmount{Code: VAT15, Amount: dec("5.00")})))
+	})
+	t.Run("the golden has none", func(t *testing.T) {
+		p, err := ParseCreditNote(readGolden(t, "credit_note_04.golden.xml"))
+		require.NoError(t, err)
+		assert.Nil(t, p.CreditNote.ExactVAT)
+	})
+	t.Run("two cents off is not kept", func(t *testing.T) {
+		b, err := CreditNoteXML(adjustedNote(one))
+		require.NoError(t, err)
+		doc := strings.ReplaceAll(string(b.XML), "<valor>5.00</valor>", "<valor>5.02</valor>")
+		require.NotEqual(t, string(b.XML), doc)
+		p, err := ParseCreditNote([]byte(doc))
+		require.NoError(t, err, "the document still reads")
+		assert.Nil(t, p.CreditNote.ExactVAT)
+		assertDec(t, "5.02", p.Totals.VATOf(VAT15))
+		// The re-issue prints the computed VAT, not the printed one.
+		again, err := CreditNoteXML(p.CreditNote)
+		require.NoError(t, err)
+		assert.Equal(t, string(b.XML), string(again.XML))
+		assertDec(t, "5.00", p.CreditNote.Totals().VATOf(VAT15))
+	})
+	t.Run("a printed base that differs is not kept", func(t *testing.T) {
+		b, err := CreditNoteXML(adjustedNote(one, VATAmount{Code: VAT15, Amount: dec("5.01")}))
+		require.NoError(t, err)
+		doc := strings.Replace(string(b.XML), "<baseImponible>33.33</baseImponible>", "<baseImponible>33.34</baseImponible>", 1)
+		require.NotEqual(t, string(b.XML), doc)
+		p, err := ParseCreditNote([]byte(doc))
+		require.NoError(t, err)
+		assertDec(t, "33.34", p.Totals.VATBase(VAT15))
+		assert.Nil(t, p.CreditNote.ExactVAT)
+	})
+	t.Run("only the adjusted rate is kept", func(t *testing.T) {
+		two := []Line{line("1", "33.33", "0", VAT15), line("1", "10.00", "0", VAT5)}
+		assert.Equal(t, []string{"4 5.01"}, exactOf(t, adjustedNote(two, VATAmount{Code: VAT15, Amount: dec("5.01")})))
+		assert.Equal(t, []string{"4 4.99", "5 0.51"}, exactOf(t, adjustedNote(two,
+			VATAmount{Code: VAT5, Amount: dec("0.51")}, VATAmount{Code: VAT15, Amount: dec("4.99")})), "in table order")
+		// A rate that is two cents off is left aside, the other is kept.
+		b, err := CreditNoteXML(adjustedNote(two, VATAmount{Code: VAT15, Amount: dec("5.01")}))
+		require.NoError(t, err)
+		doc := strings.ReplaceAll(string(b.XML), "<valor>0.50</valor>", "<valor>0.52</valor>")
+		require.NotEqual(t, string(b.XML), doc)
+		p, err := ParseCreditNote([]byte(doc))
+		require.NoError(t, err)
+		require.Len(t, p.CreditNote.ExactVAT, 1)
+		assert.Equal(t, VAT15, p.CreditNote.ExactVAT[0].Code)
+		assertDec(t, "5.01", p.CreditNote.ExactVAT[0].Amount)
+	})
+	t.Run("with ICE the base includes the ICE", func(t *testing.T) {
+		cn := adjustedNote(otherTaxesLines(), VATAmount{Code: VAT15, Amount: dec("4.81")})
+		b, err := CreditNoteXML(cn)
+		require.NoError(t, err)
+		p, err := ParseCreditNote(b.XML)
+		require.NoError(t, err)
+		require.Len(t, p.CreditNote.ExactVAT, 1)
+		assertDec(t, "4.81", p.CreditNote.ExactVAT[0].Amount)
+		assertDec(t, "32.00", p.Totals.VATBase(VAT15))
+		again, err := CreditNoteXML(p.CreditNote)
+		require.NoError(t, err)
+		assert.Equal(t, string(b.XML), string(again.XML))
+	})
+}
+
+// Re-issuing a credit note read from a golden gives the golden's bytes.
+func TestParseCreditNoteGoldensReissue(t *testing.T) {
+	for _, name := range []string{"credit_note_04.golden.xml", "credit_note_04_ice.golden.xml"} {
+		p, err := ParseCreditNote(readGolden(t, name))
+		require.NoError(t, err, name)
+		again, err := CreditNoteXML(p.CreditNote)
+		require.NoError(t, err, name)
+		assert.Equal(t, string(readGolden(t, name)), string(again.XML), name)
+	}
+}
+
+// Unit and Details come back field by field and re-issue to the same bytes;
+// the credit note reads only the details (its schema has no unit).
+func TestParseLineUnitAndDetails(t *testing.T) {
+	in := goldenInvoiceDetails()
+	p, err := ParseInvoice(readGolden(t, "invoice_01_details.golden.xml"))
+	require.NoError(t, err)
+	l := p.Invoice.Lines[0]
+	assert.Equal(t, "AUX-01", l.AuxCode)
+	assert.Equal(t, "KG", l.Unit)
+	assert.Equal(t, []AdditionalField{{Name: "Marca", Value: "Genérica"}, {Name: "Lote", Value: "L-2026-11"}}, l.Details)
+	assert.Equal(t, "", p.Invoice.Lines[1].Unit)
+	assert.Nil(t, p.Invoice.Lines[1].Details)
+	want := in
+	want.Header.IssueDate = ecDate(2026, 11, 18)
+	assert.JSONEq(t, asJSON(t, want), asJSON(t, p.Invoice))
+	again, err := InvoiceXML(p.Invoice)
+	require.NoError(t, err)
+	assert.Equal(t, string(readGolden(t, "invoice_01_details.golden.xml")), string(again.XML), "re-issue is byte-identical")
+
+	ps := goldenSettlement()
+	ps.Header.IssueDate = ecDate(2026, 11, 20)
+	ps.Lines[0].Unit, ps.Lines[0].Details = "KG", in.Lines[0].Details
+	b, err := PurchaseSettlementXML(ps)
+	require.NoError(t, err)
+	gotPS, err := ParsePurchaseSettlement(b.XML)
+	require.NoError(t, err)
+	assert.Equal(t, "KG", gotPS.PurchaseSettlement.Lines[0].Unit)
+	assert.Equal(t, in.Lines[0].Details, gotPS.PurchaseSettlement.Lines[0].Details)
+	again2, err := PurchaseSettlementXML(gotPS.PurchaseSettlement)
+	require.NoError(t, err)
+	assert.Equal(t, string(b.XML), string(again2.XML))
+
+	cn := goldenCreditNote()
+	cn.Lines[1].Details = in.Lines[0].Details
+	cb, err := CreditNoteXML(cn)
+	require.NoError(t, err)
+	gotCN, err := ParseCreditNote(cb.XML)
+	require.NoError(t, err)
+	assert.Equal(t, in.Lines[0].Details, gotCN.CreditNote.Lines[1].Details)
+	assert.Nil(t, gotCN.CreditNote.Lines[0].Details)
+	assert.Equal(t, "", gotCN.CreditNote.Lines[1].Unit)
+	again3, err := CreditNoteXML(gotCN.CreditNote)
+	require.NoError(t, err)
+	assert.Equal(t, string(cb.XML), string(again3.XML))
+}
+
+func TestPrintedExactVATSkipsWhatValidateWouldRefuse(t *testing.T) {
+	vat := func(code VATCode, base, amount string) Totals {
+		return Totals{VAT: []VATTotal{{Code: code, Base: dec(base), Amount: dec(amount)}}}
+	}
+	// A base of zero cannot carry an exact VAT: Validate refuses it.
+	assert.Nil(t, printedExactVAT(vat(VAT15, "0.00", "0.00"), vat(VAT15, "0.00", "0.01")))
+	// A code at 0 % never gets one, whatever was printed.
+	for _, code := range []VATCode{VAT0, VATNotSubject, VATExempt} {
+		assert.Nil(t, printedExactVAT(vat(code, "10.00", "0.00"), vat(code, "10.00", "0.01")), string(code))
+	}
+	// The plain case still fills it.
+	assert.Equal(t, []VATAmount{{Code: VAT15, Amount: dec("1.51")}},
+		printedExactVAT(vat(VAT15, "10.00", "1.50"), vat(VAT15, "10.00", "1.51")))
+}
+
+// The export invoice reads back field by field and re-issues the same bytes.
+func TestParseExportInvoiceRoundTrip(t *testing.T) {
+	in := goldenInvoiceExport()
+	p, err := ParseInvoice(readGolden(t, "invoice_01_export.golden.xml"))
+	require.NoError(t, err)
+	require.NotNil(t, p.Invoice.Export)
+	e, want := *p.Invoice.Export, *in.Export
+	assert.Equal(t, want.Incoterm, e.Incoterm)
+	assert.Equal(t, want.TotalIncoterm, e.TotalIncoterm)
+	assert.Equal(t, want.IncotermPlace, e.IncotermPlace)
+	assert.Equal(t, want.LoadingPort, e.LoadingPort)
+	assert.Equal(t, want.DestinationPort, e.DestinationPort)
+	assert.Equal(t, "593", e.OriginCountry)
+	assert.Equal(t, "110", e.DestinationCountry)
+	assert.Equal(t, "110", e.AcquisitionCountry)
+	assertDec(t, "100.00", e.Freight, "freight")
+	assertDec(t, "20.00", e.Insurance, "insurance")
+	assertDec(t, "0.00", e.Customs, "customs")
+	assertDec(t, "5.00", e.OtherTransport, "other transport")
+	assert.Equal(t, "", p.Invoice.DeliveryGuideNumber)
+	assert.Equal(t, IDForeign, p.Invoice.Buyer.IDType)
+	assert.Equal(t, "EXT12345", p.Invoice.Buyer.ID)
+	assert.Equal(t, "IMPORTADORA DE PRUEBA LLC", p.Invoice.Buyer.Name)
+	require.Len(t, p.Invoice.Lines, 1)
+	assert.Equal(t, "KG", p.Invoice.Lines[0].Unit)
+	assert.Equal(t, "Cacao en grano", p.Invoice.Lines[0].Description)
+	assertDec(t, "1250.00", p.Totals.Subtotal, "subtotal")
+	assertDec(t, "125.00", p.Totals.ExportCharges, "charges")
+	assertDec(t, "1375.00", p.Totals.Total, "total")
+	require.Len(t, p.Invoice.Payments, 1)
+	assertDec(t, "1375.00", p.Invoice.Payments[0].Amount, "payment")
+	assertSameTotals(t, in.Totals(), p.Totals)
+	assert.NoError(t, p.Invoice.Validate())
+	assertDec(t, "1375.00", p.Invoice.Totals().Total, "recomputed total")
+	again, err := InvoiceXML(p.Invoice)
+	require.NoError(t, err)
+	assert.Equal(t, string(readGolden(t, "invoice_01_export.golden.xml")), string(again.XML), "re-issuing gives the same bytes")
+}
+
+// Without comercioExterior there is no Export, and the delivery guide is read.
+func TestParseDeliveryGuideAndLocalInvoice(t *testing.T) {
+	p, err := ParseInvoice(readGolden(t, "invoice_01.golden.xml"))
+	require.NoError(t, err)
+	assert.Nil(t, p.Invoice.Export)
+	assert.Equal(t, "", p.Invoice.DeliveryGuideNumber)
+	assertDec(t, "0", p.Totals.ExportCharges, "no charges")
+
+	in := goldenInvoice()
+	in.DeliveryGuideNumber = "001-001-000000009"
+	b, err := InvoiceXML(in)
+	require.NoError(t, err)
+	p, err = ParseInvoice(b.XML)
+	require.NoError(t, err)
+	assert.Equal(t, "001-001-000000009", p.Invoice.DeliveryGuideNumber)
+	assert.Nil(t, p.Invoice.Export)
+	again, err := InvoiceXML(p.Invoice)
+	require.NoError(t, err)
+	assert.Equal(t, string(b.XML), string(again.XML))
+}
+
+// An export with the optional countries and the charges absent reads with
+// empty countries and zero charges, and re-issues them as 0.00.
+func TestParseExportWithoutOptionalElements(t *testing.T) {
+	doc := string(readGolden(t, "invoice_01_export.golden.xml"))
+	for _, tag := range []string{"paisDestino", "paisAdquisicion", "fleteInternacional", "seguroInternacional", "gastosAduaneros", "gastosTransporteOtros"} {
+		doc = regexp.MustCompile(`<`+tag+`>[^<]*</`+tag+`>`).ReplaceAllString(doc, "")
+	}
+	doc = strings.Replace(doc, "<importeTotal>1375.00</importeTotal>", "<importeTotal>1250.00</importeTotal>", 1)
+	p, err := ParseInvoice([]byte(doc))
+	require.NoError(t, err)
+	require.NotNil(t, p.Invoice.Export)
+	assert.Equal(t, "", p.Invoice.Export.DestinationCountry)
+	assert.Equal(t, "", p.Invoice.Export.AcquisitionCountry)
+	assertDec(t, "0", p.Invoice.Export.Freight, "freight")
+	assertDec(t, "0", p.Totals.ExportCharges, "charges")
+	assertDec(t, "1250.00", p.Totals.Total, "total")
+}
+
+// assertSameReimbursements compares the vouchers field by field: the amounts
+// with Equal and the dates by calendar day.
+func assertSameReimbursements(t *testing.T, want, got []Reimbursement) {
+	t.Helper()
+	require.Len(t, got, len(want))
+	for i, w := range want {
+		g := got[i]
+		assert.Equal(t, w.SupplierIDType, g.SupplierIDType, "voucher %d id type", i)
+		assert.Equal(t, w.SupplierID, g.SupplierID, "voucher %d id", i)
+		assert.Equal(t, w.SupplierKind, g.SupplierKind, "voucher %d kind", i)
+		assert.Equal(t, w.Country, g.Country, "voucher %d country", i)
+		assert.Equal(t, w.DocType, g.DocType, "voucher %d doc type", i)
+		assert.Equal(t, w.Number, g.Number, "voucher %d number", i)
+		wy, wm, wd := w.IssueDate.Date()
+		gy, gm, gd := g.IssueDate.Date()
+		assert.Equal(t, []int{wy, int(wm), wd}, []int{gy, int(gm), gd}, "voucher %d date", i)
+		assert.Equal(t, w.Authorization, g.Authorization, "voucher %d authorization", i)
+		require.Len(t, g.Taxes, len(w.Taxes), "voucher %d taxes", i)
+		for k, wt := range w.Taxes {
+			gt := g.Taxes[k]
+			assert.Equal(t, wt.Kind, gt.Kind, "voucher %d tax %d kind", i, k)
+			assert.Equal(t, wt.Code, gt.Code, "voucher %d tax %d code", i, k)
+			assert.True(t, wt.Rate.Equal(gt.Rate), "voucher %d tax %d rate %s", i, k, gt.Rate)
+			assert.True(t, wt.Base.Equal(gt.Base), "voucher %d tax %d base %s", i, k, gt.Base)
+			assert.True(t, wt.Amount.Equal(gt.Amount), "voucher %d tax %d amount %s", i, k, gt.Amount)
+		}
+	}
+}
+
+// The reimbursement invoice reads back field by field and re-issues the same
+// bytes; so does one with two vouchers, a country and an ICE.
+func TestParseInvoiceReimbursementRoundTrip(t *testing.T) {
+	in := goldenInvoiceReimbursement()
+	p, err := ParseInvoice(readGolden(t, "invoice_01_reimbursement.golden.xml"))
+	require.NoError(t, err)
+	require.Len(t, p.Invoice.Reimbursements, 1)
+	r := p.Invoice.Reimbursements[0]
+	assert.Equal(t, "001-002-000000045", r.Number)
+	assert.Equal(t, IDRUC, r.SupplierIDType)
+	assert.Equal(t, "1790000000001", r.SupplierID)
+	assert.Equal(t, SupplierCompany, r.SupplierKind)
+	assert.Equal(t, "593", r.Country)
+	assert.Equal(t, DocInvoice, r.DocType)
+	assert.Equal(t, "1111111111", r.Authorization)
+	require.Len(t, r.Taxes, 1)
+	assert.Equal(t, Tax{Kind: TaxVAT, Code: "4", Base: r.Taxes[0].Base, Amount: r.Taxes[0].Amount}, r.Taxes[0])
+	assertDec(t, "100.00", r.Taxes[0].Base, "base")
+	assertDec(t, "15.00", r.Taxes[0].Amount, "tax")
+	assertSameReimbursements(t, in.Reimbursements, p.Invoice.Reimbursements)
+	assertSameTotals(t, in.Totals(), p.Totals)
+	assert.NoError(t, p.Invoice.Validate())
+	again, err := InvoiceXML(p.Invoice)
+	require.NoError(t, err)
+	assert.Equal(t, string(readGolden(t, "invoice_01_reimbursement.golden.xml")), string(again.XML), "re-issuing gives the same bytes")
+
+	in.Reimbursements = []Reimbursement{validReimbursement(), secondReimbursement()}
+	in.Reimbursements[1].Country = "593"
+	built, err := InvoiceXML(in)
+	require.NoError(t, err)
+	p, err = ParseInvoice(built.XML)
+	require.NoError(t, err)
+	assertSameReimbursements(t, in.Reimbursements, p.Invoice.Reimbursements)
+	assert.Equal(t, "593", p.Invoice.Reimbursements[1].Country)
+	assert.Equal(t, "002-003-000000007", p.Invoice.Reimbursements[1].Number)
+	again, err = InvoiceXML(p.Invoice)
+	require.NoError(t, err)
+	assert.Equal(t, string(built.XML), string(again.XML))
+}
+
+// Without the block there are no vouchers.
+func TestParseInvoiceWithoutReimbursements(t *testing.T) {
+	p, err := ParseInvoice(readGolden(t, "invoice_01.golden.xml"))
+	require.NoError(t, err)
+	assert.Empty(t, p.Invoice.Reimbursements)
+}
+
+// What the reader cannot reproduce is an error, never a silent drop: the
+// compensations, a printed total that is not the sum of the vouchers, totals
+// without vouchers, a code that is not 41, a rate that is not the code's, a
+// tax other than IVA, ICE and IRBPNR, and an unreadable date or amount.
+func TestParseReimbursementRefuses(t *testing.T) {
+	golden := string(readGolden(t, "invoice_01_reimbursement.golden.xml"))
+	const prefix = "no se pudo leer la factura: "
+	block := golden[strings.Index(golden, "<reembolsos>") : strings.Index(golden, "</reembolsos>")+len("</reembolsos>")]
+	cases := map[string]struct{ old, new, want string }{
+		"total of bases":   {"<totalBaseImponibleReembolso>100.00<", "<totalBaseImponibleReembolso>100.01<", `totalBaseImponibleReembolso impreso 100.01 no es la suma de los comprobantes (100.00)`},
+		"total of taxes":   {"<totalImpuestoReembolso>15.00<", "<totalImpuestoReembolso>14.00<", `totalImpuestoReembolso impreso 14.00 no es la suma de los comprobantes (15.00)`},
+		"total of both":    {"<totalComprobantesReembolso>115.00<", "<totalComprobantesReembolso>116.00<", `totalComprobantesReembolso impreso 116.00 no es la suma de los comprobantes (115.00)`},
+		"document code":    {"<codDocReembolso>41<", "<codDocReembolso>01<", `el codDocReembolso del documento debe ser 41, no "01"`},
+		"totals only":      {block, "", "el documento imprime totales de reembolso pero no trae comprobantes"},
+		"rate of the code": {"<codigoPorcentaje>4</codigoPorcentaje><tarifa>15</tarifa><baseImponibleReembolso>", "<codigoPorcentaje>4</codigoPorcentaje><tarifa>12</tarifa><baseImponibleReembolso>", `la tarifa de IVA de un comprobante de reembolso no es la de su código: "12"`},
+		"unknown VAT code": {"<codigoPorcentaje>4</codigoPorcentaje><tarifa>15</tarifa><baseImponibleReembolso>", "<codigoPorcentaje>99</codigoPorcentaje><tarifa>15</tarifa><baseImponibleReembolso>", `un comprobante de reembolso tiene un impuesto que esta versión no lee: "2/99"`},
+		"other tax":        {"<codigo>2</codigo><codigoPorcentaje>4</codigoPorcentaje><tarifa>15</tarifa><baseImponibleReembolso>", "<codigo>4</codigo><codigoPorcentaje>4</codigoPorcentaje><tarifa>15</tarifa><baseImponibleReembolso>", `un comprobante de reembolso tiene un impuesto que esta versión no lee: "4/4"`},
+		"voucher date":     {"<fechaEmisionDocReembolso>10/11/2026<", "<fechaEmisionDocReembolso>31/02/2026<", `la fecha no es válida: "31/02/2026"`},
+		"voucher amount":   {"<impuestoReembolso>15.00<", "<impuestoReembolso>abc<", `el valor no es un número: "abc"`},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			x := strings.Replace(golden, c.old, c.new, 1)
+			require.NotEqual(t, golden, x)
+			p, err := ParseInvoice([]byte(x))
+			assert.Nil(t, p)
+			require.EqualError(t, err, prefix+c.want)
+		})
+	}
+}
+
+// The totals the document does not print are not an error: they are derived
+// from the vouchers when it is issued again.
+func TestParseReimbursementTotalsAbsent(t *testing.T) {
+	x := string(readGolden(t, "invoice_01_reimbursement.golden.xml"))
+	for _, tag := range []string{"codDocReembolso>41", "totalComprobantesReembolso>115.00", "totalBaseImponibleReembolso>100.00", "totalImpuestoReembolso>15.00"} {
+		name := tag[:strings.Index(tag, ">")]
+		x = strings.Replace(x, "<"+tag+"</"+name+">", "", 1)
+	}
+	require.NotContains(t, x, "<totalComprobantesReembolso>")
+	require.NotContains(t, x, "<codDocReembolso>41")
+	p, err := ParseInvoice([]byte(x))
+	require.NoError(t, err)
+	assertSameReimbursements(t, goldenInvoiceReimbursement().Reimbursements, p.Invoice.Reimbursements)
+	again, err := InvoiceXML(p.Invoice)
+	require.NoError(t, err)
+	assert.Equal(t, string(readGolden(t, "invoice_01_reimbursement.golden.xml")), string(again.XML))
+}
+
+// An ICE of a voucher reads its whole rate as printed.
+func TestParseReimbursementICERate(t *testing.T) {
+	in := goldenInvoiceReimbursement()
+	in.Reimbursements = []Reimbursement{secondReimbursement()}
+	in.Reimbursements[0].Taxes[1].Rate = dec("10")
+	built, err := InvoiceXML(in)
+	require.NoError(t, err)
+	assert.Contains(t, string(built.XML), "<codigoPorcentaje>3011</codigoPorcentaje><tarifa>10</tarifa>")
+	p, err := ParseInvoice(built.XML)
+	require.NoError(t, err)
+	assertSameReimbursements(t, in.Reimbursements, p.Invoice.Reimbursements)
+}
+
+// The ISD withholding (codigo 6) is read: its line keeps the table 20 code, the
+// base, the percentage and the value. Validate refuses the read document with
+// the one error of the ISD line and nothing else, so it cannot be re-issued;
+// WithholdingXML never prints a 6.
+func TestParseWithholdingISD(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "read", "retencion_200_isd.xml"))
+	require.NoError(t, err)
+	p, err := ParseWithholding(data)
+	require.NoError(t, err)
+	require.Len(t, p.Withholding.Supports, 1)
+	require.Len(t, p.Withholding.Supports[0].Lines, 1)
+	l := p.Withholding.Supports[0].Lines[0]
+	assert.Equal(t, WithholdingISD, l.Tax)
+	assert.Equal(t, "4580", l.Code)
+	assertDec(t, "1000.00", l.Base, "base")
+	assertDec(t, "5", l.Percentage, "percentage")
+	assertDec(t, "50.00", l.Amount, "amount")
+
+	err = p.Withholding.Validate()
+	var ve ValidationErrors
+	require.ErrorAs(t, err, &ve)
+	require.Len(t, ve, 1)
+	assert.Equal(t, "supports[0].lines[0].tax", ve[0].Field)
+	assert.Equal(t, "withholding_isd_unsupported", ve[0].Code)
+
+	built, err := WithholdingXML(p.Withholding)
+	assert.Error(t, err)
+	assert.Empty(t, built.XML)
+}
+
+func TestParseWithholdingISDValidatesAgainstXSD(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "read", "retencion_200_isd.xml"))
+	require.NoError(t, err)
+	validateXSD(t, withholdingXSD, data)
+}
+
+// A version 1.0.0 certificate with an ISD line (codigo 6) reads it too.
+func TestParseWithholdingISDVersion100(t *testing.T) {
+	doc := string(readFile(t, "read", "retencion_100_dos_sustentos.xml"))
+	old := "<codigo>1</codigo>\n      <codigoRetencion>303</codigoRetencion>"
+	require.Contains(t, doc, old)
+	p, err := ParseWithholding([]byte(strings.Replace(doc, old, "<codigo>6</codigo>\n      <codigoRetencion>4580</codigoRetencion>", 1)))
+	require.NoError(t, err)
+	var isd []WithholdingLine
+	for _, s := range p.Withholding.Supports {
+		for _, l := range s.Lines {
+			if l.Tax == WithholdingISD {
+				isd = append(isd, l)
+			}
+		}
+	}
+	require.Len(t, isd, 1)
+	assert.Equal(t, "4580", isd[0].Code)
 }

@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/johnfercher/maroto/v2/pkg/components/text"
+	"github.com/johnfercher/maroto/v2/pkg/consts/fontstyle"
 	"github.com/johnfercher/maroto/v2/pkg/core"
 	"github.com/johnfercher/maroto/v2/pkg/props"
 	"github.com/stretchr/testify/assert"
@@ -76,7 +78,7 @@ func TestLongIssuerNamesAndAddressesKeepEveryWord(t *testing.T) {
 	assert.True(t, containsInOrder(texts, words("COM", 12)), "nombre comercial")
 	assert.True(t, containsInOrder(texts, "Dirección Matriz: "+addr), "dirección matriz")
 	assert.NotContains(t, texts, long, "the 71-character name is wrapped, not drawn on one line")
-	assertNoLineLongerThan(t, texts, 80)
+	assertRunsFit(t, texts, 190)
 }
 
 func TestLongBuyerNameAndAddressKeepEveryWord(t *testing.T) {
@@ -89,7 +91,7 @@ func TestLongBuyerNameAndAddressKeepEveryWord(t *testing.T) {
 	texts := render1(t, renderers["invoice"].render, x)
 	assert.True(t, containsInOrder(texts, "Razón Social / Nombres y Apellidos: "+name), "name")
 	assert.True(t, containsInOrder(texts, "Dirección: "+addr), "address")
-	assertNoLineLongerThan(t, texts, 80)
+	assertRunsFit(t, texts, 190)
 }
 
 func TestLongGuideTextsKeepEveryWord(t *testing.T) {
@@ -100,7 +102,7 @@ func TestLongGuideTextsKeepEveryWord(t *testing.T) {
 	texts := render1(t, renderGuide, x)
 	assert.True(t, containsInOrder(texts, "Razón Social / Nombres y Apellidos: "+carrier))
 	assert.True(t, containsInOrder(texts, "Destino (Punto de llegada): "+dest))
-	assertNoLineLongerThan(t, texts, 78)
+	assertRunsFit(t, texts, 190)
 }
 
 func TestPartyAddressIsPrinted(t *testing.T) {
@@ -130,13 +132,12 @@ func TestPaymentsTablePrintsCodeAndOfficialName(t *testing.T) {
 	inv := render1(t, renderers["invoice"].render, testdata(t, "authorized", "invoice_01.xml"))
 	i := debitIndexOf(inv, "Forma de pago")
 	require.GreaterOrEqual(t, i, 0)
-	assert.Equal(t, []string{"Forma de pago", "Valor", "133.00", "20 - TRANSFERENCIA U OTROS CON EL SISTEMA"}, inv[i:i+4])
-	assert.Contains(t, inv, "FINANCIERO (plazo: 30 días)")
+	assert.Equal(t, []string{"Forma de pago", "Valor", "133.00", "20 - OTROS CON UTILIZACIÓN DEL SISTEMA FINANCIERO (plazo: 30 días)"}, inv[i:i+4])
 
 	set := render1(t, renderSettlement, testdata(t, "authorized", "purchase_settlement_03.xml"))
 	i = debitIndexOf(set, "Forma de pago")
 	require.GreaterOrEqual(t, i, 0)
-	assert.Equal(t, []string{"Forma de pago", "Valor", "148.00", "01 - EFECTIVO"}, set[i:i+4])
+	assert.Equal(t, []string{"Forma de pago", "Valor", "148.00", "01 - SIN UTILIZACION DEL SISTEMA FINANCIERO"}, set[i:i+4])
 
 	deb := render1(t, renderDebitNote, testdata(t, "authorized", "debit_note_05.xml"))
 	i = debitIndexOf(deb, "Forma de pago")
@@ -146,9 +147,11 @@ func TestPaymentsTablePrintsCodeAndOfficialName(t *testing.T) {
 }
 
 func TestAdditionalWideGlyphsKeepEveryCharacter(t *testing.T) {
+	m := newMetrics()
 	for name, v := range map[string]string{
 		"wide":     strings.Repeat("W", 300),
 		"no space": strings.Repeat("Mw", 150),
+		"narrow":   strings.Repeat("i", 300),
 	} {
 		t.Run(name, func(t *testing.T) {
 			x := withAdditional(t, "invoice_01.golden.xml", additionalDocs[0].key, "factura", [2]string{"Nota", v})
@@ -156,44 +159,64 @@ func TestAdditionalWideGlyphsKeepEveryCharacter(t *testing.T) {
 			i := debitIndexOf(texts, additionalTitle)
 			require.GreaterOrEqual(t, i, 0)
 			lines := texts[i+1:]
-			joined := strings.Join(lines, "")
-			require.Contains(t, joined, "Nota:"+v)
-			n := 0
+			require.Contains(t, strings.ReplaceAll(strings.Join(lines, ""), " ", ""), "Nota:"+v, "every character is printed")
 			for _, l := range lines {
-				if strings.Contains(l, "W") || strings.Contains(l, "M") {
-					n++
-					assert.LessOrEqual(t, len([]rune(l)), additionalLineChars)
-				}
+				assert.LessOrEqual(t, m.width(l, fontstyle.Normal, 7), colWidth(12, 2, 2), "no line is wider than its box: %s", l)
 			}
-			assert.GreaterOrEqual(t, n*additionalLineChars, len(v))
 		})
 	}
-	assert.LessOrEqual(t, additionalLineChars, 75, "a 7 pt W is about 2.3 mm: 75 of them fill the 186 mm of the box")
 }
 
-// assertNoLineLongerThan checks that no text run is longer than n runes, the
-// widest line the layout budgets for the boxes of the RIDE (the authorization
-// key and number are 49 digits).
-func assertNoLineLongerThan(t *testing.T, texts []string, n int) {
+// assertRunsFit checks that no text run is wider than mm millimetres, measured
+// in the widest style the boxes use (7 pt bold): a run wider than the widest
+// box would be cut or overprinted.
+func assertRunsFit(t *testing.T, texts []string, mm float64) {
 	t.Helper()
+	m := newMetrics()
 	for _, s := range texts {
-		assert.LessOrEqual(t, len([]rune(s)), n, s)
+		assert.LessOrEqual(t, m.width(s, fontstyle.Bold, 7), mm, s)
 	}
 }
 
 func TestWrappedAdvancesByTheLineCount(t *testing.T) {
-	comps, next := wrapped(words("AAA", 12), 20, props.Text{Size: 7}, 40, 4, 6)
-	require.Len(t, comps, 6) // two nine-letter words fit per 20-character line
+	m := newMetrics()
+	pr := props.Text{Size: 7}
+	one := m.width("AAAAXXXX", fontstyle.Normal, 7)
+	comps, next := wrapped(m, words("AAA", 12), 2.5*one, pr, 40, 4, 6)
+	require.Len(t, comps, 6) // two eight-letter words fit per line of 2.5 words
 	assert.InDelta(t, 40+5*4+6, next, 0.001)
-	_, next = wrapped("corto", 20, props.Text{Size: 7}, 40, 4, 6)
+	_, next = wrapped(m, "corto", 2.5*one, pr, 40, 4, 6)
 	assert.InDelta(t, 46, next, 0.001, "a single line advances by the gap alone")
 }
 
 // A party box with a long name and address grows past its minimum height.
 func TestPartyBlockGrowsWithItsText(t *testing.T) {
-	short := partyBlock(sri.Party{Name: "ANA", ID: "1"}, time.Time{}, "")
-	long := partyBlock(sri.Party{Name: words("NOM", 33), ID: "1", Address: words("CAL", 33)}, time.Time{}, "")
+	short := partyBlock(newMetrics(), sri.Party{Name: "ANA", ID: "1"}, time.Time{}, "")
+	long := partyBlock(newMetrics(), sri.Party{Name: words("NOM", 33), ID: "1", Address: words("CAL", 33)}, time.Time{}, "")
 	h := func(r []core.Row) float64 { return r[0].GetHeight(nil, nil) }
 	assert.InDelta(t, 20, h(short), 0.001)
-	assert.Greater(t, h(long), 50.0)
+	assert.Greater(t, h(long), 40.0)
+}
+
+// An issuer without a trade name leaves no blank line: the address follows the
+// business name directly and the block ends higher.
+func TestIssuerWithoutTradeNameTakesNoLine(t *testing.T) {
+	x := authorizedGolden(t, "invoice_01.golden.xml", "1811202601179000000200110010010000000071234567818")
+	with := render1(t, renderers["invoice"].render, x)
+	i := debitIndexOf(with, "NEGOCIO DE PRUEBA S.A.")
+	require.GreaterOrEqual(t, i, 0)
+	assert.Equal(t, []string{"NEGOCIO DE PRUEBA S.A.", "NEGOCIO", "Dirección Matriz: Av. Amazonas N1-1"}, with[i:i+3])
+
+	x = bytes.Replace(x, []byte("<nombreComercial>NEGOCIO</nombreComercial>"), nil, 1)
+	without := render1(t, renderers["invoice"].render, x)
+	i = debitIndexOf(without, "NEGOCIO DE PRUEBA S.A.")
+	require.GreaterOrEqual(t, i, 0)
+	assert.Equal(t, []string{"NEGOCIO DE PRUEBA S.A.", "Dirección Matriz: Av. Amazonas N1-1"}, without[i:i+2])
+
+	m := newMetrics()
+	is := sri.Issuer{BusinessName: "NEGOCIO DE PRUEBA S.A.", TradeName: "NEGOCIO", MainAddress: "Av. Amazonas N1-1", EstablishmentAddress: "Av. Amazonas N1-1"}
+	_, yWith := issuerLeft(m, header{issuer: is, logo: text.New("", props.Text{})})
+	is.TradeName = ""
+	_, yWithout := issuerLeft(m, header{issuer: is, logo: text.New("", props.Text{})})
+	assert.InDelta(t, 7, yWith-yWithout, 0.001, "the trade name line and its 7 mm gap are gone")
 }

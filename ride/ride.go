@@ -115,44 +115,38 @@ func formatDate(t time.Time) string {
 	return t.Format("02/01/2006")
 }
 
-// rimpeLegend is the legend the SRI prints for a RIMPE issuer.
+// rimpeLegend is the legend the SRI prints for a RIMPE issuer (annex 22): one
+// for the emprendedor and another for the negocio popular.
 func rimpeLegend(r sri.RimpeRegime) string {
 	switch r {
-	case sri.RimpeEntrepreneur, sri.RimpePopularBusiness:
+	case sri.RimpeEntrepreneur:
 		return "CONTRIBUYENTE RÉGIMEN RIMPE"
+	case sri.RimpePopularBusiness:
+		return "CONTRIBUYENTE NEGOCIO POPULAR - RÉGIMEN RIMPE"
 	}
 	return ""
 }
 
-// Character budgets of the wrapped lines. A 7 pt W is about 2.3 mm wide, so
-// the budgets are what fits when every glyph is that wide; normal text fills
-// less and the row just ends a little taller than needed, never overprinted.
-const (
-	issuerNameChars    = 32 // 8 pt bold in the issuer half of the page
-	issuerTradeChars   = 34 // 8 pt
-	issuerAddressChars = 38 // 7 pt
-	partyBoxChars      = 75 // 7 pt bold, full-width party box
-	partyBoxNarrow     = 60 // 7 pt bold, party box sharing the row with an extra
-)
-
 // wrapped places the lines of one entry starting at top, lineStep apart, and
 // returns the components and the top of the next entry, which is gap below the
-// last line.
-func wrapped(s string, width int, props7 props.Text, top, lineStep, gap float64) ([]core.Component, float64) {
-	lines := wrapText(s, width)
+// last line. The lines are cut to width millimetres in the style and size of
+// pr, so none is wider than the column that holds it.
+func wrapped(m *metrics, s string, width float64, pr props.Text, top, lineStep, gap float64) ([]core.Component, float64) {
+	lines := m.wrap(s, width, pr.Style, pr.Size)
 	comps := make([]core.Component, len(lines))
 	for i, l := range lines {
-		p := props7
+		p := pr
 		p.Top = top + float64(i)*lineStep
 		comps[i] = text.New(l, p)
 	}
 	return comps, top + float64(len(lines)-1)*lineStep + gap
 }
 
-// issuerHeader draws the issuer block and the authorization box shared by the
-// receipts; only the title differs. Each long text wraps and pushes the next
-// one down.
-func issuerHeader(h header) []core.Row {
+// issuerLeft is the left half of the issuer block: the logo and the texts.
+// It returns the components and the top where the next line would go. Each
+// long text wraps to the width of the half and pushes the next one down; an
+// entry without text (no trade name) takes no line and no gap.
+func issuerLeft(m *metrics, h header) ([]core.Component, float64) {
 	is := h.issuer
 	obligado := "NO"
 	if is.KeepsAccounting {
@@ -160,34 +154,43 @@ func issuerHeader(h header) []core.Row {
 	}
 	left := []core.Component{h.logo}
 	y := 40.0
-	for _, e := range []struct {
-		text  string
-		width int
-		p     props.Text
-		gap   float64
-	}{
-		{is.BusinessName, issuerNameChars, props.Text{Style: fontstyle.Bold, Size: 8}, 5},
-		{is.TradeName, issuerTradeChars, props.Text{Size: 8}, 7},
-		{"Dirección Matriz: " + is.MainAddress, issuerAddressChars, props.Text{Size: 7}, 6},
-		{"Dirección Sucursal: " + is.EstablishmentAddress, issuerAddressChars, props.Text{Size: 7}, 6},
-		{"OBLIGADO A LLEVAR CONTABILIDAD: " + obligado, issuerAddressChars, props.Text{Size: 7}, 6},
-	} {
-		var comps []core.Component
-		comps, y = wrapped(e.text, e.width, e.p, y, 4, e.gap)
-		left = append(left, comps...)
+	type entry struct {
+		text string
+		p    props.Text
+		gap  float64
+	}
+	entries := []entry{
+		{is.BusinessName, props.Text{Style: fontstyle.Bold, Size: 8, Right: 3}, 5},
+		{is.TradeName, props.Text{Size: 8, Right: 3}, 7},
+		{"Dirección Matriz: " + is.MainAddress, props.Text{Size: 7, Right: 3}, 6},
+		{"Dirección Sucursal: " + is.EstablishmentAddress, props.Text{Size: 7, Right: 3}, 6},
+		{"OBLIGADO A LLEVAR CONTABILIDAD: " + obligado, props.Text{Size: 7, Right: 3}, 6},
 	}
 	if is.SpecialTaxpayerNumber != "" {
-		left = append(left, text.New("Contribuyente Especial Nro.: "+is.SpecialTaxpayerNumber, props.Text{Size: 7, Top: y}))
-		y += 5
+		entries = append(entries, entry{"Contribuyente Especial Nro.: " + is.SpecialTaxpayerNumber, props.Text{Size: 7, Right: 3}, 5})
 	}
 	if is.WithholdingAgentResolution != "" {
-		left = append(left, text.New("Agente de Retención Resolución No. "+is.WithholdingAgentResolution, props.Text{Size: 7, Top: y}))
-		y += 5
+		entries = append(entries, entry{"Agente de Retención Resolución No. " + is.WithholdingAgentResolution, props.Text{Size: 7, Right: 3}, 5})
 	}
 	if legend := rimpeLegend(is.Rimpe); legend != "" {
-		left = append(left, text.New(legend, props.Text{Size: 7, Top: y}))
-		y += 5
+		entries = append(entries, entry{legend, props.Text{Size: 7, Right: 3}, 5})
 	}
+	for _, e := range entries {
+		if e.text == "" {
+			continue
+		}
+		var comps []core.Component
+		comps, y = wrapped(m, e.text, colWidth(6, e.p.Left, e.p.Right), e.p, y, 4, e.gap)
+		left = append(left, comps...)
+	}
+	return left, y
+}
+
+// issuerHeader draws the issuer block and the authorization box shared by the
+// receipts; only the title differs.
+func issuerHeader(m *metrics, h header) []core.Row {
+	is := h.issuer
+	left, y := issuerLeft(m, h)
 	return []core.Row{
 		row.New(max(92, y+2)).Add(
 			col.New(6).Add(left...),
@@ -212,36 +215,36 @@ func issuerHeader(h header) []core.Row {
 // partyBlock draws the buyer or supplier box: name, identification, issue
 // date and, when the party has one, the address. Long texts wrap and the box
 // grows with them.
-func partyBlock(p sri.Party, issueDate time.Time, extra string) []core.Row {
-	left, width, normalWidth := col.New(12), partyBoxChars, partyBoxChars+5
+func partyBlock(m *metrics, p sri.Party, issueDate time.Time, extra string) []core.Row {
+	left, span := col.New(12), 12
 	if extra != "" {
-		left, width, normalWidth = col.New(8), partyBoxNarrow, partyBoxNarrow+2
+		left, span = col.New(8), 8
 	}
 	entries := []struct {
-		text  string
-		width int
-		p     props.Text
+		text string
+		p    props.Text
 	}{
-		{"Razón Social / Nombres y Apellidos: " + p.Name, width, props.Text{Style: fontstyle.Bold, Size: 7, Left: 2}},
-		{"Identificación: " + p.ID, normalWidth, props.Text{Size: 7, Left: 2}},
-		{"Fecha Emisión: " + formatDate(issueDate), normalWidth, props.Text{Size: 7, Left: 2}},
+		{"Razón Social / Nombres y Apellidos: " + p.Name, props.Text{Style: fontstyle.Bold, Size: 7, Left: 2, Right: 2}},
+		{"Identificación: " + p.ID, props.Text{Size: 7, Left: 2, Right: 2}},
+		{"Fecha Emisión: " + formatDate(issueDate), props.Text{Size: 7, Left: 2, Right: 2}},
 	}
 	if p.Address != "" {
 		entries = append(entries, struct {
-			text  string
-			width int
-			p     props.Text
-		}{"Dirección: " + p.Address, normalWidth, props.Text{Size: 7, Left: 2}})
+			text string
+			p    props.Text
+		}{"Dirección: " + p.Address, props.Text{Size: 7, Left: 2, Right: 2}})
 	}
 	y := 2.0
 	for _, e := range entries {
 		var comps []core.Component
-		comps, y = wrapped(e.text, e.width, e.p, y, 4, 6)
+		comps, y = wrapped(m, e.text, colWidth(span, e.p.Left, e.p.Right), e.p, y, 4, 6)
 		left.Add(comps...)
 	}
 	cols := []core.Col{left}
 	if extra != "" {
-		cols = append(cols, col.New(4).Add(text.New(extra, props.Text{Size: 7, Top: 8})))
+		pr := props.Text{Size: 7, Right: 2}
+		comps, _ := wrapped(m, extra, colWidth(4, pr.Left, pr.Right), pr, 8, 4, 0)
+		cols = append(cols, col.New(4).Add(comps...))
 	}
 	return []core.Row{row.New(max(20, y)).WithStyle(cellBorder).Add(cols...)}
 }

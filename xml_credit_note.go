@@ -51,7 +51,7 @@ func CreditNoteXML(cn CreditNote) (Built, error) {
 			Descripcion: normalizeText(l.Description),
 			Cantidad:    l.Quantity.StringFixed(6), PrecioUnitario: l.UnitPrice.StringFixed(6),
 			Descuento: l.Discount.StringFixed(2), PrecioTotalSinImpuesto: totals.Lines[i].Subtotal.StringFixed(2),
-			Impuestos: lineTax(l, totals.Lines[i]),
+			Detalles: lineDetails(l), Impuestos: lineTax(l, totals.Lines[i]),
 		})
 	}
 	doc.InfoAdicional = infoAdicional(cn.Additional)

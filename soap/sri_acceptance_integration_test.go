@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -32,6 +34,10 @@ const (
 	pollWait     = 3 * time.Second
 	// exploratoryEnv switches on the exploratory case (off by default).
 	exploratoryEnv = "SRI_TEST_EXPLORE_FOREIGN_NO_PAYMENT"
+	// rimpePopularEnv and rimpeEntrepreneurEnv switch on the RIMPE legend
+	// cases (off by default; they never fail the suite).
+	rimpePopularEnv      = "SRI_TEST_EXPLORE_RIMPE_POPULAR"
+	rimpeEntrepreneurEnv = "SRI_TEST_EXPLORE_RIMPE_ENTREPRENEUR"
 )
 
 func dec(s string) decimal.Decimal { return decimal.RequireFromString(s) }
@@ -122,7 +128,8 @@ func (c accCfg) debitNote(seq int, modified int) (sri.Built, error) {
 	return sri.DebitNoteXML(sri.DebitNote{
 		Header: c.header(seq), Issuer: c.issuer, Buyer: c.party(),
 		ModifiedNumber: c.seqNumber(modified), ModifiedDate: sri.Today(),
-		Reasons:  []sri.DebitReason{{Reason: "Intereses de mora", Amount: dec("10.00"), VAT: sri.VAT15}},
+		Reasons:  []sri.DebitReason{{Reason: "Intereses de mora", Amount: dec("10.00")}},
+		VAT:      []sri.VATBase{{Code: sri.VAT15, Base: dec("10.00")}},
 		Payments: pay("11.50"),
 	})
 }
@@ -155,7 +162,7 @@ func (c accCfg) withholdingTwoSupports(seq int) (sri.Built, error) {
 		Supports: []sri.SupportDocument{
 			{
 				DocType: sri.DocInvoice, Number: c.seqNumber(101), IssueDate: today, SustentoCode: "01",
-				Taxes: []sri.SupportTax{{Kind: sri.TaxVAT, Code: string(sri.VAT15), Base: dec("100.00"), Amount: dec("15.00")}},
+				Taxes: []sri.Tax{{Kind: sri.TaxVAT, Code: string(sri.VAT15), Base: dec("100.00"), Amount: dec("15.00")}},
 				Total: dec("115.00"), Payments: pay("115.00"),
 				Lines: []sri.WithholdingLine{
 					{Tax: sri.WithholdingRenta, Code: "312", Base: dec("100.00"), Percentage: dec("2"), Amount: dec("2.00")},
@@ -164,7 +171,7 @@ func (c accCfg) withholdingTwoSupports(seq int) (sri.Built, error) {
 			},
 			{
 				DocType: sri.DocInvoice, Number: c.seqNumber(102), IssueDate: today, SustentoCode: "01",
-				Taxes: []sri.SupportTax{{Kind: sri.TaxVAT, Code: string(sri.VAT0), Base: dec("200.00"), Amount: dec("0.00")}},
+				Taxes: []sri.Tax{{Kind: sri.TaxVAT, Code: string(sri.VAT0), Base: dec("200.00"), Amount: dec("0.00")}},
 				Total: dec("200.00"), Payments: pay("200.00"),
 				Lines: []sri.WithholdingLine{
 					{Tax: sri.WithholdingRenta, Code: "312", Base: dec("200.00"), Percentage: dec("2"), Amount: dec("4.00")},
@@ -184,7 +191,7 @@ func (c accCfg) foreignWithholding(seq int, payment *sri.ForeignPayment) (sri.Bu
 		SupplierKind: sri.SupplierCompany,
 		Supports: []sri.SupportDocument{{
 			DocType: sri.DocForeignVoucher, Number: c.seqNumber(201), IssueDate: today, SustentoCode: "02",
-			Taxes: []sri.SupportTax{{Kind: sri.TaxVAT, Code: string(sri.VAT0), Base: dec("500.00"), Amount: dec("0.00")}},
+			Taxes: []sri.Tax{{Kind: sri.TaxVAT, Code: string(sri.VAT0), Base: dec("500.00"), Amount: dec("0.00")}},
 			Total: dec("500.00"), Payments: pay("500.00"),
 			Lines: []sri.WithholdingLine{
 				{Tax: sri.WithholdingRenta, Code: "500", Base: dec("500.00"), Percentage: dec("25"), Amount: dec("125.00")},
@@ -196,6 +203,182 @@ func (c accCfg) foreignWithholding(seq int, payment *sri.ForeignPayment) (sri.Bu
 
 func foreignPayment() *sri.ForeignPayment {
 	return &sri.ForeignPayment{Regime: sri.RegimeGeneral, Country: "110", SubjectToWithholding: true}
+}
+
+// Second-part builders (ICE, IRBPNR, export, reimbursements, tip, details).
+
+// iceLines is the ICE and IRBPNR base case: 10 units at 2.00 with ICE 3054
+// (10 on 20.00 is 2.00) and IRBPNR 5001 (0.02 on 10.00 is 0.20), plus a plain
+// line of 10.00. Subtotal 30.00, VAT base 32.00, VAT 4.80, total 37.00.
+func iceLines() []sri.Line {
+	a := sri.Line{Code: "ICE1", Description: "Producto con ICE e IRBPNR", Quantity: dec("10"), UnitPrice: dec("2.00"), VAT: sri.VAT15,
+		OtherTaxes: []sri.Tax{
+			{Kind: sri.TaxICE, Code: "3054", Rate: dec("10"), Base: dec("20.00"), Amount: dec("2.00")},
+			{Kind: sri.TaxIRBPNR, Code: sri.IRBPNRCode, Rate: dec("0.02"), Base: dec("10.00"), Amount: dec("0.20")},
+		}}
+	return []sri.Line{a, line("ICE2", "Producto sin ICE", "10.00", sri.VAT15)}
+}
+
+func (c accCfg) invoiceICE(seq int) (sri.Built, error) {
+	return sri.InvoiceXML(sri.Invoice{
+		Header: c.header(seq), Issuer: c.issuer, Buyer: c.party(),
+		Lines: iceLines(), Payments: pay("37.00"),
+	})
+}
+
+func (c accCfg) creditNoteICE(seq, modified int) (sri.Built, error) {
+	return sri.CreditNoteXML(sri.CreditNote{
+		Header: c.header(seq), Issuer: c.issuer, Buyer: c.party(),
+		ModifiedNumber: c.seqNumber(modified), ModifiedDate: sri.Today(),
+		Reason: "Devolucion total de prueba con ICE", Lines: iceLines(),
+	})
+}
+
+func (c accCfg) debitNoteTwoRates(seq, modified int) (sri.Built, error) {
+	return sri.DebitNoteXML(sri.DebitNote{
+		Header: c.header(seq), Issuer: c.issuer, Buyer: c.party(),
+		ModifiedNumber: c.seqNumber(modified), ModifiedDate: sri.Today(),
+		Reasons: []sri.DebitReason{
+			{Reason: "Intereses de mora", Amount: dec("50.00")},
+			{Reason: "Gastos de cobranza", Amount: dec("20.00")},
+		},
+		VAT:      []sri.VATBase{{Code: sri.VAT15, Base: dec("50.00")}, {Code: sri.VAT0, Base: dec("20.00")}},
+		Payments: pay("77.50"),
+	})
+}
+
+func (c accCfg) debitNoteICE(seq, modified int) (sri.Built, error) {
+	return sri.DebitNoteXML(sri.DebitNote{
+		Header: c.header(seq), Issuer: c.issuer, Buyer: c.party(),
+		ModifiedNumber: c.seqNumber(modified), ModifiedDate: sri.Today(),
+		Reasons:    []sri.DebitReason{{Reason: "Ajuste de precio", Amount: dec("100.00")}},
+		OtherTaxes: []sri.Tax{{Kind: sri.TaxICE, Code: "3054", Rate: dec("10"), Base: dec("100.00"), Amount: dec("10.00")}},
+		VAT:        []sri.VATBase{{Code: sri.VAT15, Base: dec("110.00")}},
+		Payments:   pay("126.50"),
+	})
+}
+
+func (c accCfg) invoiceDetailsUnitGuide(seq int) (sri.Built, error) {
+	l := line("D01", "Producto con detalles", "100.00", sri.VAT15)
+	l.AuxCode, l.Unit = "AUX-01", "KG"
+	l.Details = []sri.AdditionalField{{Name: "Marca", Value: "Generica"}, {Name: "Lote", Value: "L-2026-11"}}
+	return sri.InvoiceXML(sri.Invoice{
+		Header: c.header(seq), Issuer: c.issuer, Buyer: c.party(),
+		Lines: []sri.Line{l}, Payments: pay("115.00"), DeliveryGuideNumber: "001-001-000000001",
+	})
+}
+
+func (c accCfg) invoiceExport(seq int) (sri.Built, error) {
+	return sri.InvoiceXML(sri.Invoice{
+		Header: c.header(seq), Issuer: c.issuer,
+		Buyer: sri.Party{IDType: sri.IDForeign, ID: "EXT12345", Name: "IMPORTADORA DE PRUEBA LLC", Address: "Calle exterior 4"},
+		Lines: []sri.Line{{Code: "X01", Description: "Cacao en grano", Unit: "KG", Quantity: dec("100"), UnitPrice: dec("12.50"), VAT: sri.VAT0}},
+		Export: &sri.Export{
+			Incoterm: "FOB", TotalIncoterm: "FOB", IncotermPlace: "GUAYAQUIL", LoadingPort: "GUAYAQUIL", DestinationPort: "MIAMI",
+			OriginCountry: "593", DestinationCountry: "110", AcquisitionCountry: "110",
+			Freight: dec("100.00"), Insurance: dec("20.00"), Customs: dec("0"), OtherTransport: dec("5.00"),
+		},
+		Payments: pay("1375.00"),
+	})
+}
+
+// reimbursedVoucher is the voucher of the ficha tecnica example (VAT 15 % on
+// 100.00): it carries the counterparty RUC (or cedula) and a 10-digit
+// authorization.
+func (c accCfg) reimbursedVoucher() sri.Reimbursement {
+	kind := sri.SupplierCompany
+	if c.counterpartyT == sri.IDCedula {
+		kind = sri.SupplierPerson
+	}
+	return sri.Reimbursement{
+		SupplierIDType: c.counterpartyT, SupplierID: c.counterparty, SupplierKind: kind,
+		Country: "593", DocType: sri.DocInvoice, Number: "001-002-000000045", IssueDate: sri.Today(),
+		Authorization: "1111111111",
+		Taxes:         []sri.Tax{{Kind: sri.TaxVAT, Code: string(sri.VAT15), Base: dec("100.00"), Amount: dec("15.00")}},
+	}
+}
+
+func (c accCfg) invoiceReimbursement(seq int) (sri.Built, error) {
+	return sri.InvoiceXML(sri.Invoice{
+		Header: c.header(seq), Issuer: c.issuer, Buyer: c.party(),
+		Lines:          []sri.Line{line("R01", "Reembolso de gastos", "115.00", sri.VATNotSubject)},
+		Payments:       pay("115.00"),
+		Reimbursements: []sri.Reimbursement{c.reimbursedVoucher()},
+	})
+}
+
+func (c accCfg) settlementReimbursement(seq int) (sri.Built, error) {
+	return sri.PurchaseSettlementXML(sri.PurchaseSettlement{
+		Header: c.header(seq), Issuer: c.issuer, Supplier: c.party(),
+		Lines:          []sri.Line{line("L02", "Servicio comprado", "40.00", sri.VAT15)},
+		Payments:       pay("46.00"),
+		Reimbursements: []sri.Reimbursement{c.reimbursedVoucher()},
+	})
+}
+
+func (c accCfg) withholdingSupportICE(seq int) (sri.Built, error) {
+	today := sri.Today()
+	return sri.WithholdingXML(sri.Withholding{
+		Header: c.header(seq), Issuer: c.issuer, Supplier: c.party(), FiscalPeriod: today,
+		Supports: []sri.SupportDocument{{
+			DocType: sri.DocInvoice, Number: c.seqNumber(301), IssueDate: today, SustentoCode: "01",
+			Taxes: []sri.Tax{
+				{Kind: sri.TaxVAT, Code: string(sri.VAT15), Base: dec("32.00"), Amount: dec("4.80")},
+				{Kind: sri.TaxICE, Code: "3054", Rate: dec("10"), Base: dec("20.00"), Amount: dec("2.00")},
+				{Kind: sri.TaxIRBPNR, Code: sri.IRBPNRCode, Rate: dec("0.02"), Base: dec("10.00"), Amount: dec("0.20")},
+			},
+			Total: dec("37.00"), Payments: pay("37.00"),
+			Lines: []sri.WithholdingLine{
+				{Tax: sri.WithholdingRenta, Code: "312", Base: dec("30.00"), Percentage: dec("2"), Amount: dec("0.60")},
+				{Tax: sri.WithholdingIVA, Code: "9", Base: dec("4.80"), Percentage: dec("10"), Amount: dec("0.48")},
+			},
+		}},
+	})
+}
+
+func (c accCfg) withholdingSupportTip(seq int) (sri.Built, error) {
+	today := sri.Today()
+	return sri.WithholdingXML(sri.Withholding{
+		Header: c.header(seq), Issuer: c.issuer, Supplier: c.party(), FiscalPeriod: today,
+		Supports: []sri.SupportDocument{{
+			DocType: sri.DocInvoice, Number: c.seqNumber(302), IssueDate: today, SustentoCode: "01",
+			Taxes: []sri.Tax{{Kind: sri.TaxVAT, Code: string(sri.VAT15), Base: dec("100.00"), Amount: dec("15.00")}},
+			Tip:   dec("10.00"), Total: dec("125.00"), Payments: pay("125.00"),
+			Lines: []sri.WithholdingLine{
+				{Tax: sri.WithholdingRenta, Code: "312", Base: dec("100.00"), Percentage: dec("2"), Amount: dec("2.00")},
+			},
+		}},
+	})
+}
+
+// invoiceRimpe is a plain invoice of an issuer in the given RIMPE regime.
+func (c accCfg) invoiceRimpe(seq int, regime sri.RimpeRegime) (sri.Built, error) {
+	issuer := c.issuer
+	issuer.Rimpe = regime
+	return sri.InvoiceXML(sri.Invoice{
+		Header: c.header(seq), Issuer: issuer, Buyer: c.party(),
+		Lines:    []sri.Line{line("RM1", "Producto de prueba RIMPE", "100.00", sri.VAT15)},
+		Payments: pay("115.00"),
+	})
+}
+
+// checkXSD validates the XML against a published schema with xmllint; without
+// xmllint it only logs (the dry-run test must not depend on it locally).
+func checkXSD(t *testing.T, schema string, xml []byte) {
+	t.Helper()
+	xmllint, err := exec.LookPath("xmllint")
+	if err != nil {
+		t.Logf("xmllint not installed: XSD check of %s skipped", schema)
+		return
+	}
+	file := filepath.Join(t.TempDir(), "doc.xml")
+	if err := os.WriteFile(file, xml, 0o600); err != nil {
+		t.Fatalf("writing the temporary document: %v", err)
+	}
+	out, err := exec.Command(xmllint, "--noout", "--nonet", "--schema", filepath.Join("..", "testdata", "xsd", schema), file).CombinedOutput()
+	if err != nil {
+		t.Errorf("%s: XSD %s refuses the document: %s", t.Name(), schema, out)
+	}
 }
 
 // TestSRIAcceptanceDocumentsValidate builds every document with a fictitious
@@ -224,6 +407,49 @@ func TestSRIAcceptanceDocumentsValidate(t *testing.T) {
 		if !sri.ValidAccessKey(b.AccessKey) {
 			t.Errorf("%s: invalid access key", name)
 		}
+	}
+
+	// Second part: each builder runs Validate inside the XML function and the
+	// XML is checked against its published XSD (the negocio popular legend is
+	// the exception: its XSD refuses it, see the exploratory subtest).
+	const (
+		invoiceXSD     = "factura_V1.1.0.xsd"
+		creditNoteXSD  = "NotaCredito_V1.1.0.xsd"
+		debitNoteXSD   = "NotaDebito_V1.0.0.xsd"
+		settlementXSD  = "LiquidacionCompra_V1.1.0.xsd"
+		withholdingXSD = "ComprobanteRetencion_V2.0.0.xsd"
+	)
+	second := []struct {
+		name   string
+		schema string // "" for no XSD check
+		build  func() (sri.Built, error)
+	}{
+		{"invoice_ice_irbpnr", invoiceXSD, func() (sri.Built, error) { return c.invoiceICE(10) }},
+		{"credit_note_ice", creditNoteXSD, func() (sri.Built, error) { return c.creditNoteICE(10, 10) }},
+		{"debit_note_two_rates", debitNoteXSD, func() (sri.Built, error) { return c.debitNoteTwoRates(10, 2) }},
+		{"debit_note_ice", debitNoteXSD, func() (sri.Built, error) { return c.debitNoteICE(11, 10) }},
+		{"invoice_details_unit_guide", invoiceXSD, func() (sri.Built, error) { return c.invoiceDetailsUnitGuide(11) }},
+		{"invoice_export", invoiceXSD, func() (sri.Built, error) { return c.invoiceExport(12) }},
+		{"invoice_reimbursement", invoiceXSD, func() (sri.Built, error) { return c.invoiceReimbursement(13) }},
+		{"settlement_reimbursement", settlementXSD, func() (sri.Built, error) { return c.settlementReimbursement(10) }},
+		{"withholding_support_ice", withholdingXSD, func() (sri.Built, error) { return c.withholdingSupportICE(10) }},
+		{"withholding_support_tip", withholdingXSD, func() (sri.Built, error) { return c.withholdingSupportTip(11) }},
+		{"exploratory_rimpe_popular_legend", "", func() (sri.Built, error) { return c.invoiceRimpe(14, sri.RimpePopularBusiness) }},
+		{"exploratory_rimpe_entrepreneur_legend", invoiceXSD, func() (sri.Built, error) { return c.invoiceRimpe(15, sri.RimpeEntrepreneur) }},
+	}
+	for _, tc := range second {
+		t.Run(tc.name, func(t *testing.T) {
+			b, err := tc.build()
+			if err != nil {
+				t.Fatalf("building: %v", err)
+			}
+			if !sri.ValidAccessKey(b.AccessKey) {
+				t.Error("invalid access key")
+			}
+			if tc.schema != "" {
+				checkXSD(t, tc.schema, b.XML)
+			}
+		})
 	}
 	// 33.33 at 15 % is 5.00 (4.9995): the +1 and -1 cent notes are one cent
 	// away, and SettleCreditVAT settles the second note after the first.
@@ -325,6 +551,7 @@ func kindOf(err error) string {
 // document was authorized.
 func (o outcome) expectAuthorized(t *testing.T) {
 	t.Helper()
+	t.Logf("RESULT %s: authorized=%v state %q access key %s messages: %s", t.Name(), o.authorized, o.status, o.accessKey, o.messages)
 	if !o.authorized {
 		t.Errorf("not authorized: access key %s state %q messages: %s", o.accessKey, o.status, o.messages)
 	}
@@ -455,4 +682,91 @@ func TestSRIAcceptance(t *testing.T) {
 		t.Logf("EXPLORATORY, not an acceptance criterion: 08 supplier WITHOUT ForeignPayment -> authorized=%v state %q access key %s messages: %s",
 			o.authorized, o.status, o.accessKey, o.messages)
 	})
+
+	// Second part. Each subtest takes its own sequentials and reports its own
+	// result, so one rejection hides none of the others. The ICE cases may be
+	// refused by a business rule (the test issuer is not an ICE taxpayer): the
+	// full SRI message is logged to tell that from an arithmetic rejection.
+	baseICE := 0
+	needICE := func(t *testing.T) {
+		t.Helper()
+		if baseICE == 0 {
+			t.Skip("the base invoice (invoice_ice_irbpnr) was not authorized")
+		}
+	}
+	t.Run("invoice_ice_irbpnr", func(t *testing.T) {
+		seq := next(t, sri.DocInvoice)
+		b, err := c.invoiceICE(seq)
+		o := run(t, sri.DocInvoice, seq, b, err)
+		o.expectAuthorized(t)
+		if o.authorized {
+			baseICE = seq
+		}
+	})
+	t.Run("credit_note_ice", func(t *testing.T) {
+		needICE(t)
+		seq := next(t, sri.DocCreditNote)
+		b, err := c.creditNoteICE(seq, baseICE)
+		run(t, sri.DocCreditNote, seq, b, err).expectAuthorized(t)
+	})
+	t.Run("debit_note_two_rates", func(t *testing.T) {
+		needBase(t)
+		seq := next(t, sri.DocDebitNote)
+		b, err := c.debitNoteTwoRates(seq, baseInvoice)
+		run(t, sri.DocDebitNote, seq, b, err).expectAuthorized(t)
+	})
+	t.Run("debit_note_ice", func(t *testing.T) {
+		needICE(t)
+		seq := next(t, sri.DocDebitNote)
+		b, err := c.debitNoteICE(seq, baseICE)
+		run(t, sri.DocDebitNote, seq, b, err).expectAuthorized(t)
+	})
+	t.Run("invoice_details_unit_guide", func(t *testing.T) {
+		seq := next(t, sri.DocInvoice)
+		b, err := c.invoiceDetailsUnitGuide(seq)
+		run(t, sri.DocInvoice, seq, b, err).expectAuthorized(t)
+	})
+	t.Run("invoice_export", func(t *testing.T) {
+		seq := next(t, sri.DocInvoice)
+		b, err := c.invoiceExport(seq)
+		run(t, sri.DocInvoice, seq, b, err).expectAuthorized(t)
+	})
+	t.Run("invoice_reimbursement", func(t *testing.T) {
+		seq := next(t, sri.DocInvoice)
+		b, err := c.invoiceReimbursement(seq)
+		run(t, sri.DocInvoice, seq, b, err).expectAuthorized(t)
+	})
+	t.Run("settlement_reimbursement", func(t *testing.T) {
+		seq := next(t, sri.DocPurchaseSettlement)
+		b, err := c.settlementReimbursement(seq)
+		run(t, sri.DocPurchaseSettlement, seq, b, err).expectAuthorized(t)
+	})
+	t.Run("withholding_support_ice", func(t *testing.T) {
+		seq := next(t, sri.DocWithholding)
+		b, err := c.withholdingSupportICE(seq)
+		run(t, sri.DocWithholding, seq, b, err).expectAuthorized(t)
+	})
+	t.Run("withholding_support_tip", func(t *testing.T) {
+		seq := next(t, sri.DocWithholding)
+		b, err := c.withholdingSupportTip(seq)
+		run(t, sri.DocWithholding, seq, b, err).expectAuthorized(t)
+	})
+	// RIMPE legends: exploratory, off by default, never fail. The published
+	// XSDs refuse the negocio popular legend, so a structural rejection is the
+	// expected, informative answer. The issuer of the run is not necessarily a
+	// RIMPE taxpayer either: read the full message before drawing conclusions.
+	rimpeCase := func(name, envName string, regime sri.RimpeRegime) {
+		t.Run(name, func(t *testing.T) {
+			if os.Getenv(envName) != "true" {
+				t.Skipf("exploratory case off: set %s=true", envName)
+			}
+			seq := next(t, sri.DocInvoice)
+			b, err := c.invoiceRimpe(seq, regime)
+			o := run(t, sri.DocInvoice, seq, b, err)
+			t.Logf("EXPLORATORY, not an acceptance criterion: RIMPE %q -> authorized=%v state %q access key %s messages: %s",
+				regime, o.authorized, o.status, o.accessKey, o.messages)
+		})
+	}
+	rimpeCase("exploratory_rimpe_popular_legend", rimpePopularEnv, sri.RimpePopularBusiness)
+	rimpeCase("exploratory_rimpe_entrepreneur_legend", rimpeEntrepreneurEnv, sri.RimpeEntrepreneur)
 }

@@ -6,14 +6,13 @@ import (
 	"fmt"
 )
 
-// readPurchaseSettlement is what ParsePurchaseSettlement reads. Reembolsos
-// only tells whether the block is there.
+// readPurchaseSettlement is what ParsePurchaseSettlement reads.
 type readPurchaseSettlement struct {
 	XMLName               xml.Name
 	InfoTributaria        *xmlInfoTributaria `xml:"infoTributaria"`
 	InfoLiquidacionCompra *xmlSettlementInfo `xml:"infoLiquidacionCompra"`
 	Detalles              []xmlInvoiceLine   `xml:"detalles>detalle"`
-	Reembolsos            *struct{}          `xml:"reembolsos"`
+	Reembolsos            []xmlReimbursement `xml:"reembolsos>reembolsoDetalle"`
 	InfoAdicional         *xmlInfoAdicional  `xml:"infoAdicional"`
 }
 
@@ -24,14 +23,28 @@ type ParsedPurchaseSettlement struct {
 	Totals Totals
 	// Authorization is nil for a bare receipt.
 	Authorization *AuthorizationInfo
+	// Unmodeled lists, in document order and without repeats, what the receipt
+	// carries and the library does not model: the path of every element outside
+	// the reader's known set (the local names of the elements below the root
+	// joined with "/", the root itself omitted; only the outermost element of a
+	// subtree), then, after the paths, notes (always with the "note:" prefix)
+	// for what is read but would not be issued again as it was. It is nil for
+	// every receipt the library issues. When it is not empty, issuing the parsed
+	// value again does not reproduce the receipt. The paths and the notes are
+	// described in unmodeled.go.
+	Unmodeled []string
 }
 
 // ParsePurchaseSettlement reads a purchase settlement (liquidación de compra
 // 03, versions 1.0.0 and 1.1.0) from the bare receipt or its <autorizacion>
 // envelope. The same rules as ParseInvoice apply, except that only VAT is
 // read: the schema of the 03 has no ICE or IRBPNR, so a line or a total with
-// tax code 3 or 5 is an error. A receipt with the reembolsos block is an
-// error too: this version does not read it.
+// tax code 3 or 5 is an error. The vouchers of the reembolsos block are read
+// into PurchaseSettlement.Reimbursements under the rules of ParseInvoice (the
+// totals printed about them are checked, not kept).
+//
+// Reproducible reports whether issuing the parsed value again reproduces what
+// was read: Unmodeled is empty and the value passes Validate.
 func ParsePurchaseSettlement(data []byte) (*ParsedPurchaseSettlement, error) {
 	p, err := parsePurchaseSettlement(data)
 	if err != nil {
@@ -57,9 +70,6 @@ func parsePurchaseSettlement(data []byte) (*ParsedPurchaseSettlement, error) {
 	si := doc.InfoLiquidacionCompra
 	if si == nil {
 		return nil, errors.New("falta infoLiquidacionCompra")
-	}
-	if doc.Reembolsos != nil {
-		return nil, errors.New("la liquidación de compra tiene reembolsos, que esta versión no lee")
 	}
 	taxes := make([]taxTotal, len(si.TotalConImpuestos))
 	for i, t := range si.TotalConImpuestos {
@@ -92,13 +102,17 @@ func parsePurchaseSettlement(data []byte) (*ParsedPurchaseSettlement, error) {
 	if totals.Total, err = readAmount(si.ImporteTotal); err != nil {
 		return nil, err
 	}
+	if ps.Reimbursements, err = readReimbursements(doc.Reembolsos,
+		si.CodDocReembolso, si.TotalComprobantesReembolso, si.TotalBaseImponibleReembolso, si.TotalImpuestoReembolso); err != nil {
+		return nil, err
+	}
 	ps.Issuer.EstablishmentAddress = trim(si.DirEstablecimiento)
 	ps.Issuer.SpecialTaxpayerNumber = trim(si.ContribuyenteEspecial)
 	ps.Issuer.KeepsAccounting = trim(si.ObligadoContabilidad) == "SI"
 	ps.Supplier = Party{IDType: IDType(trim(si.TipoIdentificacionProveedor)), ID: trim(si.IdentificacionProveedor),
 		Name: trim(si.RazonSocialProveedor), Address: trim(si.DireccionProveedor)}
 	for _, d := range doc.Detalles {
-		l, lt, err := readLine(d.CodigoPrincipal, d.CodigoAuxiliar, d.Descripcion, d.Cantidad, d.PrecioUnitario, d.Descuento, d.PrecioTotalSinImpuesto, d.Impuestos)
+		l, lt, err := readLine(d.CodigoPrincipal, d.CodigoAuxiliar, d.Descripcion, d.UnidadMedida, d.Cantidad, d.PrecioUnitario, d.Descuento, d.PrecioTotalSinImpuesto, d.Detalles, d.Impuestos)
 		if err != nil {
 			return nil, err
 		}
@@ -116,7 +130,16 @@ func parsePurchaseSettlement(data []byte) (*ParsedPurchaseSettlement, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &ParsedPurchaseSettlement{PurchaseSettlement: ps, Totals: totals, Authorization: info}, nil
+	var notes []string
+	if totalsDiffer(totals, ps.Totals(), vatMerged(taxes, totals), totalsScope{discount: true, vat: true, lineVAT: true, total: true}) {
+		notes = append(notes, UnmodeledNoteTotalsDiffer)
+	}
+	if trim(si.Moneda) != currency || tributariaNotKept(doc.InfoTributaria) || notYesNo(si.ObligadoContabilidad) || paymentsNotKept(si.Pagos, ps.Payments) ||
+		vatTarifaNotKept(taxes, lineTaxes(doc.Detalles, func(d xmlInvoiceLine) []xmlLineTax { return d.Impuestos })...) || emptyItemCode(ps.Lines) {
+		notes = append(notes, UnmodeledNoteValueNotKept)
+	}
+	return &ParsedPurchaseSettlement{PurchaseSettlement: ps, Totals: totals, Authorization: info,
+		Unmodeled: unmodeledElements(env, knownPurchaseSettlement, notes...)}, nil
 }
 
 // onlyVAT refuses an ICE or IRBPNR code: the schema of the 03 does not admit

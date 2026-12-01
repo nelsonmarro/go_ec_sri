@@ -61,8 +61,7 @@ func TestDebitNoteTotalsInOrder(t *testing.T) {
 	require.LessOrEqual(t, i+len(want), len(texts))
 	assert.Equal(t, want, texts[i:i+len(want)])
 	assert.NotContains(t, texts, "Descuento")
-	assert.Contains(t, texts, "20 - TRANSFERENCIA U OTROS CON EL SISTEMA")
-	assert.Contains(t, texts, "FINANCIERO")
+	assert.Contains(t, texts, "20 - OTROS CON UTILIZACIÓN DEL SISTEMA FINANCIERO")
 }
 
 func TestDebitNoteTotalsRows(t *testing.T) {

@@ -1,6 +1,10 @@
 package sri
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/shopspring/decimal"
+)
 
 func TestVATRates(t *testing.T) {
 	want := []struct {
@@ -64,5 +68,22 @@ func TestVATCodeRate(t *testing.T) {
 func TestTaxKindCodes(t *testing.T) {
 	if TaxVAT != "2" || TaxICE != "3" || TaxIRBPNR != "5" {
 		t.Fatalf("got %q %q %q", TaxVAT, TaxICE, TaxIRBPNR)
+	}
+}
+
+func TestVATRateDoesNotAllocate(t *testing.T) {
+	if n := testing.AllocsPerRun(100, func() { VAT15.Rate() }); n != 0 {
+		t.Fatalf("allocs = %v, want 0", n)
+	}
+}
+
+func TestVATRateIgnoresChangesToTheCopy(t *testing.T) {
+	rates := VATRates()
+	for i := range rates {
+		rates[i].Rate = decimal.NewFromInt(99)
+	}
+	r, ok := VAT15.Rate()
+	if !ok || !r.Equal(decimal.NewFromInt(15)) {
+		t.Fatalf("VAT15.Rate() = %v, %v, want 15", r, ok)
 	}
 }

@@ -138,14 +138,15 @@ var documentCatalog = map[DocType]map[string]rejectionEntry{
 		"59": {buyerTitle, invoiceBuyerAdvice, FixBuyer},
 		"62": {buyerTitle, invoiceBuyerAdvice, FixBuyer},
 		"69": {buyerTitle, invoiceBuyerAdvice, FixBuyer},
-		// An invoice refers to no document the caller writes.
-		"64": {"El SRI no reconoce el documento relacionado", softwareAdvice, FixSupport},
-		"68": {"El SRI no reconoce el documento relacionado", softwareAdvice, FixSupport},
+		"64": {relatedTitle, invoiceRelatedAdvice, FixDocument},
+		"68": {relatedTitle, invoiceRelatedAdvice, FixDocument},
+		"52": {amountsTitle, invoiceAmountsAdvice, FixDocument},
 	},
 	DocCreditNote: {
 		"59": {buyerTitle, creditNoteBuyerAdvice, FixBuyer},
 		"62": {buyerTitle, creditNoteBuyerAdvice, FixBuyer},
 		"69": {buyerTitle, creditNoteBuyerAdvice, FixBuyer},
+		"52": {amountsTitle, creditNoteAmountsAdvice, FixDocument},
 		"64": {modifiedInvoiceTitle, modifiedInvoiceAdvice, FixDocument},
 		"68": {modifiedInvoiceTitle, modifiedInvoiceAdvice, FixDocument},
 	},
@@ -153,6 +154,7 @@ var documentCatalog = map[DocType]map[string]rejectionEntry{
 		"59": {buyerTitle, debitNoteBuyerAdvice, FixBuyer},
 		"62": {buyerTitle, debitNoteBuyerAdvice, FixBuyer},
 		"69": {buyerTitle, debitNoteBuyerAdvice, FixBuyer},
+		"52": {amountsTitle, debitNoteAmountsAdvice, FixDocument},
 		"64": {debitNoteModifiedTitle, debitNoteModifiedAdvice, FixDocument},
 		"68": {debitNoteModifiedTitle, debitNoteModifiedAdvice, FixDocument},
 	},
@@ -160,9 +162,9 @@ var documentCatalog = map[DocType]map[string]rejectionEntry{
 		"59": {"El SRI no encontró la identificación del proveedor", settlementSupplierAdvice, FixSupplier},
 		"62": {"La identificación del proveedor es incorrecta", settlementSupplierAdvice, FixSupplier},
 		"69": {"El RUC del proveedor no existe en el SRI", settlementSupplierAdvice, FixSupplier},
-		// Like an invoice, a settlement refers to no document the caller writes.
-		"64": {"El SRI no reconoce el documento relacionado", softwareAdvice, FixSupport},
-		"68": {"El SRI no reconoce el documento relacionado", softwareAdvice, FixSupport},
+		// A settlement refers to the reimbursement vouchers the caller writes.
+		"64": {relatedTitle, settlementRelatedAdvice, FixDocument},
+		"68": {relatedTitle, settlementRelatedAdvice, FixDocument},
 	},
 	DocDeliveryGuide: {
 		"59": {guideCounterpartyTitle, guideCounterpartyAdvice, FixCounterparty},
@@ -184,6 +186,16 @@ var documentCatalog = map[DocType]map[string]rejectionEntry{
 }
 
 const (
+	relatedTitle            = "El SRI no reconoce el documento relacionado"
+	invoiceRelatedAdvice    = "Revisa el número y la fecha de la guía de remisión y de los comprobantes de reembolso de la factura y emítela de nuevo. Si la factura no trae ninguno, es un error del sistema que genera el comprobante: repórtalo a quien le da soporte, con el mensaje original del SRI."
+	settlementRelatedAdvice = "Revisa el tipo, el número y la fecha de los comprobantes de reembolso de la liquidación de compra y emítela de nuevo. Si no trae ninguno, es un error del sistema que genera el comprobante: repórtalo a quien le da soporte, con el mensaje original del SRI."
+
+	amountsTitle            = "Los valores del comprobante no cuadran"
+	amountsReport           = " Si todo cuadra, es un error del sistema que genera el comprobante: repórtalo a quien le da soporte, con el mensaje original del SRI."
+	invoiceAmountsAdvice    = "Revisa primero los valores que das tú: el ICE y el IRBPNR de cada ítem y de los totales. Corrígelos y emite la factura de nuevo." + amountsReport
+	creditNoteAmountsAdvice = "Revisa primero los valores que das tú: el ICE y el IRBPNR de cada ítem y el IVA exacto (ExactVAT) de la nota. Corrígelos y emite la nota de crédito de nuevo." + amountsReport
+	debitNoteAmountsAdvice  = "Revisa primero los valores que das tú: las bases del desglose de IVA y el ICE y el IRBPNR de la nota. Corrígelos y emite la nota de débito de nuevo." + amountsReport
+
 	invoiceBuyerAdvice    = "Corrige la identificación del comprador y emite la factura de nuevo."
 	creditNoteBuyerAdvice = "Corrige la identificación del comprador y emite la nota de crédito de nuevo. Si la identificación está mal en la factura que modifica, anula esa factura en el portal del SRI."
 	modifiedInvoiceTitle  = "El SRI no reconoce la factura que modifica la nota de crédito"
@@ -204,9 +216,12 @@ const (
 // invoice, credit note or debit note (FixBuyer), the supplier of a withholding
 // or purchase settlement (FixSupplier), or the carrier or a recipient of a
 // delivery guide (FixCounterparty); the support document codes (64, 68) name
-// the invoice a note modifies, the supplier's document of a withholding or the
-// support of a guide; and code 52 on a withholding points at the percentage of
-// a withholding code. Any other type or code gets Explain's explanation.
+// the invoice a note modifies, the supplier's document of a withholding, the
+// support of a guide, or the guide and the reimbursement vouchers of an invoice
+// (the vouchers of a purchase settlement); and code 52 points at the
+// percentage of a withholding code, or, on an invoice, credit note or debit
+// note, first at the amounts the caller supplies (ICE, IRBPNR, ExactVAT, the
+// VAT breakdown). Any other type or code gets Explain's explanation.
 func ExplainFor(doc DocType, m Message) Explanation {
 	e := Explain(m)
 	if entry, ok := documentCatalog[doc][e.Code]; ok {

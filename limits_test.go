@@ -1,6 +1,7 @@
 package sri
 
 import (
+	"math"
 	"strconv"
 	"strings"
 	"testing"
@@ -165,9 +166,12 @@ func TestAmountsAtTheSchemaDigitLimit(t *testing.T) {
 		i.Payments = []Payment{{Method: "01", Amount: dec(overOne)}}
 		assert.Contains(t, problems(t, i.Validate()), "payments[0].amount amount_too_many_decimals")
 		i = sampleInvoice()
-		i.Payments[0].TermDays = 99999999999999
+		if strconv.IntSize < 64 {
+			t.Skip("the term limit does not fit an int on 32 bits")
+		}
+		i.Payments[0].TermDays = int(termLimit)
 		assert.NoError(t, i.Validate())
-		i.Payments[0].TermDays = 100000000000000
+		i.Payments[0].TermDays = int(termLimit + 1)
 		assert.Equal(t, []string{"payments[0].term_days payment_amount_invalid"}, problems(t, i.Validate()))
 	})
 	t.Run("credit note total above the limit through its VAT", func(t *testing.T) {
@@ -185,7 +189,8 @@ func TestAmountsAtTheSchemaDigitLimit(t *testing.T) {
 	})
 	t.Run("debit note reason amount", func(t *testing.T) {
 		n := sampleDebitNote()
-		n.Reasons = []DebitReason{{Reason: "Intereses", Amount: dec(maxMoney), VAT: VAT0}}
+		n.Reasons = []DebitReason{{Reason: "Intereses", Amount: dec(maxMoney)}}
+		n.VAT = []VATBase{{Code: VAT0, Base: dec(maxMoney)}}
 		n.Payments = []Payment{{Method: "20", Amount: dec(maxMoney)}}
 		assert.NoError(t, n.Validate())
 		n.Reasons[0].Amount = dec(overOne)
@@ -207,7 +212,7 @@ func TestAmountsAtTheSchemaDigitLimit(t *testing.T) {
 	t.Run("withholding base, amount, tax and total", func(t *testing.T) {
 		w := sampleWithholding()
 		s := &w.Supports[0]
-		s.Taxes, s.Total = []SupportTax{{TaxVAT, "0", dec(maxMoney), dec("0")}}, dec(maxMoney)
+		s.Taxes, s.Total = []Tax{{Kind: TaxVAT, Code: "0", Base: dec(maxMoney), Amount: dec("0")}}, dec(maxMoney)
 		s.Payments = []Payment{{Method: "20", Amount: dec(maxMoney)}}
 		s.Lines = []WithholdingLine{{Tax: WithholdingRenta, Code: "312", Base: dec(maxMoney), Percentage: dec("1"), Amount: dec("10000000000.00")}}
 		assert.NoError(t, w.Validate())
@@ -230,7 +235,11 @@ func TestAmountsAtTheSchemaDigitLimitAreXSDValid(t *testing.T) {
 	i := sampleInvoice()
 	i.Lines = []Line{line(maxScale, "0", "0", VAT0), line("1", maxMoney, "0", VAT0)}
 	payTotal(&i)
-	i.Payments[0].TermDays = 99999999999999
+	if strconv.IntSize < 64 {
+		i.Payments[0].TermDays = math.MaxInt
+	} else {
+		i.Payments[0].TermDays = int(termLimit)
+	}
 	built, err := InvoiceXML(i)
 	require.NoError(t, err)
 	validateXSD(t, invoiceXSD, built.XML)
@@ -245,3 +254,32 @@ func TestCreditNoteReasonLength(t *testing.T) {
 	c.Reason = strings.Repeat("ñ", 301)
 	assert.Equal(t, []string{"reason text_too_long"}, problems(t, c.Validate()))
 }
+
+func TestSummedOtherTaxBaseMustFitTheSchema(t *testing.T) {
+	bottles := func(base string) []Tax {
+		return []Tax{{Kind: TaxIRBPNR, Code: IRBPNRCode, Rate: dec("0.02"), Base: dec(base), Amount: dec("0.02")}}
+	}
+	i := sampleInvoice()
+	a, b := line("1", "10.00", "0", VAT0), line("1", "10.00", "0", VAT0)
+	a.OtherTaxes, b.OtherTaxes = bottles("600000000000.00"), bottles("600000000000.00")
+	i.Lines = []Line{a, b}
+	payTotal(&i)
+	assert.Equal(t, []string{"lines amount_too_many_decimals"}, problems(t, i.Validate()))
+
+	b.OtherTaxes = bottles("399999999999.99")
+	i.Lines = []Line{a, b}
+	payTotal(&i)
+	assert.NoError(t, i.Validate())
+}
+
+func TestDebitNoteSummedTotalsMustFitTheSchema(t *testing.T) {
+	n := sampleDebitNote()
+	n.Reasons = []DebitReason{{Reason: "Cargo uno", Amount: dec("999999999999.99")}, {Reason: "Cargo dos", Amount: dec("999999999999.99")}}
+	n.VAT = []VATBase{{Code: VAT0, Base: dec("999999999999.99")}, {Code: VATExempt, Base: dec("999999999999.99")}}
+	n.Payments = []Payment{{Method: "20", Amount: dec("999999999999.99")}, {Method: "20", Amount: dec("999999999999.99")}}
+	assert.Equal(t, []string{"reasons amount_too_many_decimals"}, problems(t, n.Validate()))
+}
+
+// termLimit is the most days of a payment term the schemas take; a variable so
+// that converting it to an int compiles on 32-bit platforms too.
+var termLimit = int64(99999999999999)

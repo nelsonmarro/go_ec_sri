@@ -25,20 +25,20 @@ func DebitNote(w io.Writer, authorizedXML []byte, opts Options) error {
 	if err := checkAuthorized(p.Authorization); err != nil {
 		return err
 	}
+	m := newMetrics()
 	logo, err := prepareLogo(opts.Logo)
 	if err != nil {
 		return err
 	}
 	n := p.DebitNote
-	head := issuerHeader(header{title: "NOTA DE DÉBITO", number: documentNumber(n.Header), issuer: n.Issuer,
+	head := issuerHeader(m, header{title: "NOTA DE DÉBITO", number: documentNumber(n.Header), issuer: n.Issuer,
 		key: n.Header.AccessKey, auth: *p.Authorization, logo: logo})
 	return render(w, "la nota de débito",
 		head,
-		partyBlock(n.Buyer, n.Header.IssueDate, ""),
+		partyBlock(m, n.Buyer, n.Header.IssueDate, ""),
 		debitNoteModifiedBlock(n),
-		debitReasonsTable(n.Reasons),
-		invoiceTotalsBlock(n.Payments, debitNoteTotalsRows(p.Totals)),
-		additionalInfoRows(n.Additional),
+		debitReasonsTable(m, n.Reasons),
+		bottomBlock(m, n.Additional, n.Payments, debitNoteTotalsRows(p.Totals)),
 	)
 }
 
@@ -51,26 +51,14 @@ func debitNoteModifiedBlock(n sri.DebitNote) []core.Row {
 	))}
 }
 
-// debitReasonChars is how many 7 pt characters fit in the reason column.
-const debitReasonChars = 60
-
 // debitReasonsTable draws the reasons, one row each with the amount printed
 // in the XML; a long reason wraps over as many lines as it needs.
-func debitReasonsTable(reasons []sri.DebitReason) []core.Row {
-	rows := []core.Row{row.New(8).Add(
-		col.New(10).WithStyle(cellBorder).Add(text.New("Razón de la modificación", props.Text{Style: fontstyle.Bold, Size: 7, Align: align.Center, Top: 1})),
-		col.New(2).WithStyle(cellBorder).Add(text.New("Valor de la modificación", props.Text{Style: fontstyle.Bold, Size: 7, Align: align.Center, Top: 1})),
-	)}
+func debitReasonsTable(m *metrics, reasons []sri.DebitReason) []core.Row {
+	cols := []tableCol{{span: 10, align: align.Center, style: fontstyle.Bold}, {span: 2, align: align.Center, style: fontstyle.Bold}}
+	rows := []core.Row{tableRow(m, cols, [][]string{{"Razón de la modificación"}, {"Valor de la modificación"}}, 8)}
+	cols = []tableCol{{span: 10, align: align.Left}, {span: 2, align: align.Right}}
 	for _, r := range reasons {
-		lines := wrapText(r.Reason, debitReasonChars)
-		comps := make([]core.Component, len(lines))
-		for i, l := range lines {
-			comps[i] = text.New(l, props.Text{Size: 7, Top: 1 + float64(i)*4, Left: 1})
-		}
-		rows = append(rows, row.New(float64(4*len(lines)+3)).Add(
-			col.New(10).WithStyle(cellBorder).Add(comps...),
-			col.New(2).WithStyle(cellBorder).Add(text.New(money(r.Amount), props.Text{Size: 7, Align: align.Right, Top: 1, Right: 1})),
-		))
+		rows = append(rows, tableRow(m, cols, [][]string{{r.Reason}, {money(r.Amount)}}, 7))
 	}
 	return rows
 }
@@ -79,8 +67,8 @@ func debitReasonsTable(reasons []sri.DebitReason) []core.Row {
 // has no discount.
 func debitNoteTotalsRows(t sri.Totals) [][2]string {
 	var rows [][2]string
-	for _, r := range totalsRows(t) {
-		if r[0] != "Descuento" {
+	for _, r := range totalsRows(t, nil) {
+		if r[0] != "Total descuento" {
 			rows = append(rows, r)
 		}
 	}

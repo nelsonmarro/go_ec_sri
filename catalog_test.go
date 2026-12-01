@@ -8,14 +8,14 @@ import (
 
 func TestPaymentMethods(t *testing.T) {
 	want := map[string]string{
-		"01": "Efectivo",
-		"15": "Compensación de deudas",
-		"16": "Tarjeta de débito",
-		"17": "Dinero electrónico",
-		"18": "Tarjeta prepago",
-		"19": "Tarjeta de crédito",
-		"20": "Transferencia u otros con el sistema financiero",
-		"21": "Endoso de títulos",
+		"01": "SIN UTILIZACION DEL SISTEMA FINANCIERO",
+		"15": "COMPENSACIÓN DE DEUDAS",
+		"16": "TARJETA DE DÉBITO",
+		"17": "DINERO ELECTRÓNICO",
+		"18": "TARJETA PREPAGO",
+		"19": "TARJETA DE CRÉDITO",
+		"20": "OTROS CON UTILIZACIÓN DEL SISTEMA FINANCIERO",
+		"21": "ENDOSO DE TÍTULOS",
 	}
 	assert.Equal(t, want, PaymentMethods())
 	for code := range want {

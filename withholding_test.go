@@ -22,7 +22,7 @@ func sampleWithholding() Withholding {
 			IssueDate:     time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC),
 			Authorization: "1411202601179000000000110010010000001231234567811",
 			SustentoCode:  "01",
-			Taxes:         []SupportTax{{TaxVAT, "4", dec("100"), dec("15")}}, Total: dec("115"),
+			Taxes:         []Tax{{Kind: TaxVAT, Code: "4", Base: dec("100"), Amount: dec("15")}}, Total: dec("115"),
 			Payments: []Payment{{Method: "20", Amount: dec("115")}},
 			Lines: []WithholdingLine{
 				{Tax: WithholdingRenta, Code: "312", Base: dec("100"), Percentage: dec("1.75"), Amount: dec("1.75")},
@@ -96,7 +96,7 @@ func TestWithholdingValidate(t *testing.T) {
 			s := secondSupport()
 			s.Lines = nil
 			w.Supports = append(w.Supports, s)
-		}, []string{"supports[1].lines lines_required"}},
+		}, []string{"supports[1].lines withholding_lines_required"}},
 		{"second support with a bad tax", func(w *Withholding) {
 			s := secondSupport()
 			s.Taxes[0].Code = "9"
@@ -134,59 +134,61 @@ func TestWithholdingValidate(t *testing.T) {
 			w.Supports[0].Payments[0].Amount = dec("115.01")
 		}, []string{"supports[0].total support_totals_mismatch"}},
 		{"support with a negative base", func(w *Withholding) {
-			w.Supports[0].Taxes = []SupportTax{{TaxVAT, "0", dec("-1"), dec("0")}, {TaxVAT, "4", dec("100"), dec("15")}}
+			w.Supports[0].Taxes = []Tax{{Kind: TaxVAT, Code: "0", Base: dec("-1"), Amount: dec("0")}, {Kind: TaxVAT, Code: "4", Base: dec("100"), Amount: dec("15")}}
 			w.Supports[0].Total = dec("114")
 			w.Supports[0].Payments[0].Amount = dec("114")
 		}, []string{"supports[0].taxes[0] support_tax_invalid"}},
 		{"support with VAT but no base", func(w *Withholding) {
-			w.Supports[0].Taxes, w.Supports[0].Total = []SupportTax{{TaxVAT, "4", dec("0"), dec("15")}}, dec("15")
+			w.Supports[0].Taxes, w.Supports[0].Total = []Tax{{Kind: TaxVAT, Code: "4", Base: dec("0"), Amount: dec("15")}}, dec("15")
 			w.Supports[0].Payments[0].Amount = dec("15")
 		}, []string{"supports[0].taxes[0].amount support_totals_mismatch", "supports[0].total support_totals_mismatch"}},
 		{"support worth zero", func(w *Withholding) {
-			w.Supports[0].Taxes, w.Supports[0].Total = []SupportTax{{TaxVAT, "0", dec("0"), dec("0")}}, dec("0")
+			w.Supports[0].Taxes, w.Supports[0].Total = []Tax{{Kind: TaxVAT, Code: "0", Base: dec("0"), Amount: dec("0")}}, dec("0")
 			w.Supports[0].Payments = nil
 		}, []string{"supports[0].total support_totals_mismatch", "supports[0].payments payments_required"}},
 		{"support without taxes", func(w *Withholding) { w.Supports[0].Taxes = nil }, []string{"supports[0].taxes support_tax_invalid"}},
 		{"support with VAT on a 0 % base only", func(w *Withholding) {
-			w.Supports[0].Taxes, w.Supports[0].Total = []SupportTax{{TaxVAT, "0", dec("100"), dec("15")}}, dec("115")
+			w.Supports[0].Taxes, w.Supports[0].Total = []Tax{{Kind: TaxVAT, Code: "0", Base: dec("100"), Amount: dec("15")}}, dec("115")
 		}, []string{"supports[0].taxes[0].amount support_totals_mismatch"}},
 		{"support with a 15 % base and no VAT", func(w *Withholding) {
-			w.Supports[0].Taxes, w.Supports[0].Total = []SupportTax{{TaxVAT, "4", dec("100"), dec("0")}}, dec("100")
+			w.Supports[0].Taxes, w.Supports[0].Total = []Tax{{Kind: TaxVAT, Code: "4", Base: dec("100"), Amount: dec("0")}}, dec("100")
 			w.Supports[0].Payments[0].Amount = dec("100")
 		}, []string{"supports[0].taxes[0].amount support_totals_mismatch"}},
 		{"support with 0 % and 15 % bases", func(w *Withholding) {
-			w.Supports[0].Taxes = []SupportTax{{TaxVAT, "0", dec("20"), dec("0")}, {TaxVAT, "4", dec("100"), dec("15")}}
+			w.Supports[0].Taxes = []Tax{{Kind: TaxVAT, Code: "0", Base: dec("20"), Amount: dec("0")}, {Kind: TaxVAT, Code: "4", Base: dec("100"), Amount: dec("15")}}
 			w.Supports[0].Total = dec("135")
 			w.Supports[0].Payments[0].Amount = dec("135")
 		}, nil},
 		{"support bought at 12 %", func(w *Withholding) {
-			w.Supports[0].Taxes, w.Supports[0].Total = []SupportTax{{TaxVAT, "2", dec("100.00"), dec("12.00")}}, dec("112.00")
+			w.Supports[0].Taxes, w.Supports[0].Total = []Tax{{Kind: TaxVAT, Code: "2", Base: dec("100.00"), Amount: dec("12.00")}}, dec("112.00")
 			w.Supports[0].Payments[0].Amount = dec("112.00")
 		}, nil},
 		{"support VAT one cent over the rate", func(w *Withholding) {
-			w.Supports[0].Taxes, w.Supports[0].Total = []SupportTax{{TaxVAT, "4", dec("100.00"), dec("15.01")}}, dec("115.01")
+			w.Supports[0].Taxes, w.Supports[0].Total = []Tax{{Kind: TaxVAT, Code: "4", Base: dec("100.00"), Amount: dec("15.01")}}, dec("115.01")
 			w.Supports[0].Payments[0].Amount = dec("115.01")
 		}, nil},
 		{"support VAT two cents over the rate", func(w *Withholding) {
-			w.Supports[0].Taxes, w.Supports[0].Total = []SupportTax{{TaxVAT, "4", dec("100.00"), dec("15.02")}}, dec("115.02")
+			w.Supports[0].Taxes, w.Supports[0].Total = []Tax{{Kind: TaxVAT, Code: "4", Base: dec("100.00"), Amount: dec("15.02")}}, dec("115.02")
 			w.Supports[0].Payments[0].Amount = dec("115.02")
 		}, []string{"supports[0].taxes[0].amount support_totals_mismatch"}},
 		{"support 5 % rounds half away from zero", func(w *Withholding) {
-			w.Supports[0].Taxes, w.Supports[0].Total = []SupportTax{{TaxVAT, "5", dec("10.10"), dec("0.51")}}, dec("10.61")
+			w.Supports[0].Taxes, w.Supports[0].Total = []Tax{{Kind: TaxVAT, Code: "5", Base: dec("10.10"), Amount: dec("0.51")}}, dec("10.61")
 			w.Supports[0].Payments[0].Amount = dec("10.61")
 		}, nil},
 		{"support 0 % with a value", func(w *Withholding) {
-			w.Supports[0].Taxes = []SupportTax{{TaxVAT, "0", dec("20.00"), dec("0.01")}, {TaxVAT, "4", dec("100"), dec("15")}}
+			w.Supports[0].Taxes = []Tax{{Kind: TaxVAT, Code: "0", Base: dec("20.00"), Amount: dec("0.01")}, {Kind: TaxVAT, Code: "4", Base: dec("100"), Amount: dec("15")}}
 			w.Supports[0].Total = dec("135.01")
 			w.Supports[0].Payments[0].Amount = dec("135.01")
 		}, []string{"supports[0].taxes[0].amount support_totals_mismatch"}},
 		{"support tax with an unknown code", func(w *Withholding) { w.Supports[0].Taxes[0].Code = "9" }, []string{"supports[0].taxes[0] support_tax_invalid"}},
-		{"support tax of kind ICE", func(w *Withholding) { w.Supports[0].Taxes[0].Kind = TaxICE }, []string{"supports[0].taxes[0] support_tax_invalid"}},
+		{"support tax without a kind", func(w *Withholding) { w.Supports[0].Taxes[0].Kind = "" }, []string{"supports[0].taxes[0] support_tax_invalid"}},
+		{"support tax of an unknown kind", func(w *Withholding) { w.Supports[0].Taxes[0].Kind = "9" }, []string{"supports[0].taxes[0] support_tax_invalid"}},
+		{"support VAT with a rate", func(w *Withholding) { w.Supports[0].Taxes[0].Rate = dec("15") }, []string{"supports[0].taxes[0] support_tax_invalid"}},
 		{"support with a repeated code", func(w *Withholding) {
-			w.Supports[0].Taxes = []SupportTax{{TaxVAT, "4", dec("50"), dec("7.50")}, {TaxVAT, "4", dec("50"), dec("7.50")}}
+			w.Supports[0].Taxes = []Tax{{Kind: TaxVAT, Code: "4", Base: dec("50"), Amount: dec("7.50")}, {Kind: TaxVAT, Code: "4", Base: dec("50"), Amount: dec("7.50")}}
 		}, []string{"supports[0].taxes[1] support_tax_invalid"}},
 		{"support with a negative value", func(w *Withholding) {
-			w.Supports[0].Taxes = []SupportTax{{TaxVAT, "4", dec("100"), dec("-15")}}
+			w.Supports[0].Taxes = []Tax{{Kind: TaxVAT, Code: "4", Base: dec("100"), Amount: dec("-15")}}
 			w.Supports[0].Total = dec("85")
 			w.Supports[0].Payments[0].Amount = dec("85")
 		}, []string{"supports[0].taxes[0] support_tax_invalid"}},
@@ -195,11 +197,109 @@ func TestWithholdingValidate(t *testing.T) {
 			w.Supports[0].Payments[0].Amount = dec("-115")
 		}, []string{"supports[0].total support_totals_mismatch", "supports[0].payments[0].amount payment_amount_invalid"}},
 
+		// ICE and IRBPNR in a support document.
+		{"support with ICE and IRBPNR", func(w *Withholding) { *w = goldenWithholdingICE() }, nil},
+		{"support without IRBPNR in the total", func(w *Withholding) {
+			*w = goldenWithholdingICE()
+			w.Supports[0].Total = dec("36.80")
+			w.Supports[0].Payments[0].Amount = dec("36.80")
+		}, []string{"supports[0].total support_totals_mismatch"}},
+		{"support ICE added to the total", func(w *Withholding) {
+			*w = goldenWithholdingICE()
+			w.Supports[0].Total = dec("39.00")
+			w.Supports[0].Payments[0].Amount = dec("39.00")
+		}, []string{"supports[0].total support_totals_mismatch"}},
+		{"support ICE rate of 4 digits", func(w *Withholding) {
+			*w = goldenWithholdingICE()
+			w.Supports[0].Taxes[1].Rate = dec("10.36")
+		}, []string{"supports[0].taxes[1] support_tax_invalid"}},
+		{"support ICE rate of 3 decimals", func(w *Withholding) {
+			*w = goldenWithholdingICE()
+			w.Supports[0].Taxes[1].Rate = dec("0.025")
+		}, []string{"supports[0].taxes[1] support_tax_invalid"}},
+		{"support ICE negative rate", func(w *Withholding) {
+			*w = goldenWithholdingICE()
+			w.Supports[0].Taxes[1].Rate = dec("-1")
+		}, []string{"supports[0].taxes[1] support_tax_invalid"}},
+		{"support ICE rate of 3 digits", func(w *Withholding) {
+			*w = goldenWithholdingICE()
+			w.Supports[0].Taxes[1].Rate = dec("10.3")
+		}, nil},
+		{"support ICE code of 5 digits", func(w *Withholding) {
+			*w = goldenWithholdingICE()
+			w.Supports[0].Taxes[1].Code = "30541"
+		}, []string{"supports[0].taxes[1] support_tax_invalid"}},
+		{"support ICE code that is not a number", func(w *Withholding) {
+			*w = goldenWithholdingICE()
+			w.Supports[0].Taxes[1].Code = "30A4"
+		}, []string{"supports[0].taxes[1] support_tax_invalid"}},
+		{"support ICE repeated", func(w *Withholding) {
+			*w = goldenWithholdingICE()
+			w.Supports[0].Taxes = append(w.Supports[0].Taxes, w.Supports[0].Taxes[1])
+		}, []string{"supports[0].taxes[3] support_tax_invalid"}},
+		{"support ICE and IRBPNR with the same code", func(w *Withholding) {
+			*w = goldenWithholdingICE()
+			w.Supports[0].Taxes[2].Code = "3054"
+		}, nil},
+		{"support ICE with a negative base", func(w *Withholding) {
+			*w = goldenWithholdingICE()
+			w.Supports[0].Taxes[1].Base = dec("-20.00")
+		}, []string{"supports[0].taxes[1] support_tax_invalid"}},
+		{"support ICE value of 3 decimals", func(w *Withholding) {
+			*w = goldenWithholdingICE()
+			w.Supports[0].Taxes[1].Amount = dec("2.005")
+		}, []string{"supports[0].taxes[1] support_tax_invalid"}},
+		{"support ICE above the VAT bases", func(w *Withholding) {
+			*w = goldenWithholdingICE()
+			// The total still adds up (32.00 + 4.80 + 0.20): only the rule that
+			// the ICE cannot exceed the VAT bases refuses it.
+			w.Supports[0].Taxes[1].Amount = dec("40.00")
+		}, []string{"supports[0].total support_totals_mismatch"}},
+		{"support with ICE and no VAT", func(w *Withholding) {
+			*w = goldenWithholdingICE()
+			w.Supports[0].Taxes = w.Supports[0].Taxes[1:]
+			w.Supports[0].Total = dec("0.20")
+			w.Supports[0].Payments[0].Amount = dec("0.20")
+		}, []string{"supports[0].total support_totals_mismatch"}},
+
+		// Tip of the supplier's invoice (subtotal 100.00, limit 10.00).
+		{"support with a tip at the limit", func(w *Withholding) { *w = goldenWithholdingTip() }, nil},
+		{"support with a tip above the limit", func(w *Withholding) {
+			*w = goldenWithholdingTip()
+			w.Supports[0].Tip, w.Supports[0].Total = dec("10.01"), dec("125.01")
+			w.Supports[0].Payments[0].Amount = dec("125.01")
+		}, []string{"supports[0].tip support_tip_invalid"}},
+		{"support with a negative tip", func(w *Withholding) {
+			*w = goldenWithholdingTip()
+			w.Supports[0].Tip, w.Supports[0].Total = dec("-1"), dec("114.00")
+			w.Supports[0].Payments[0].Amount = dec("114.00")
+		}, []string{"supports[0].tip support_tip_invalid"}},
+		{"support with a tip of 3 decimals", func(w *Withholding) {
+			*w = goldenWithholdingTip()
+			w.Supports[0].Tip, w.Supports[0].Total = dec("1.001"), dec("116.00")
+			w.Supports[0].Payments[0].Amount = dec("116.00")
+		}, []string{"supports[0].tip support_tip_invalid"}},
+		{"support with a tip on a settlement", func(w *Withholding) {
+			*w = goldenWithholdingTip()
+			w.Supports[0].DocType, w.Supports[0].SustentoCode = DocPurchaseSettlement, "03"
+			w.Supports[0].Tip, w.Supports[0].Total = dec("5.00"), dec("120.00")
+			w.Supports[0].Payments[0].Amount = dec("120.00")
+		}, []string{"supports[0].tip support_tip_invalid"}},
+		{"support with a tip and a total off by a cent", func(w *Withholding) {
+			*w = goldenWithholdingTip()
+			w.Supports[0].Total = dec("125.01")
+			w.Supports[0].Payments[0].Amount = dec("125.01")
+		}, []string{"supports[0].total support_totals_mismatch"}},
+		{"support without a tip and a total with the tip", func(w *Withholding) {
+			*w = goldenWithholdingTip()
+			w.Supports[0].Tip = dec("0")
+		}, []string{"supports[0].total support_totals_mismatch"}},
+
 		// Support payments.
 		{"support without payments", func(w *Withholding) { w.Supports[0].Payments = nil }, []string{"supports[0].payments payments_required"}},
 		{"support payment with an unknown method", func(w *Withholding) { w.Supports[0].Payments[0].Method = "00" }, []string{"supports[0].payments[0].method payment_method_invalid"}},
 		{"support tax amounts with 3 decimals", func(w *Withholding) {
-			w.Supports[0].Taxes = []SupportTax{{TaxVAT, "4", dec("100.005"), dec("14.995")}}
+			w.Supports[0].Taxes = []Tax{{Kind: TaxVAT, Code: "4", Base: dec("100.005"), Amount: dec("14.995")}}
 		}, []string{"supports[0].taxes[0] support_tax_invalid"}},
 		{"support total with 3 decimals", func(w *Withholding) {
 			w.Supports[0].Total = dec("115.001")
@@ -212,10 +312,16 @@ func TestWithholdingValidate(t *testing.T) {
 		{"support payments short of the total", func(w *Withholding) { w.Supports[0].Payments[0].Amount = dec("114.99") }, []string{"supports[0].payments payments_total_mismatch"}},
 
 		// Lines.
-		{"no lines", func(w *Withholding) { w.Supports[0].Lines = nil }, []string{"supports[0].lines lines_required"}},
+		{"no lines", func(w *Withholding) { w.Supports[0].Lines = nil }, []string{"supports[0].lines withholding_lines_required"}},
 		{"base with 3 decimals", func(w *Withholding) { w.Supports[0].Lines[0].Base = dec("100.005") }, []string{"supports[0].lines[0].base amount_too_many_decimals"}},
 		{"amount with 3 decimals", func(w *Withholding) { w.Supports[0].Lines[1].Amount = dec("4.505") }, []string{"supports[0].lines[1].amount amount_too_many_decimals"}},
 		{"unknown tax", func(w *Withholding) { w.Supports[0].Lines[0].Tax = "ice" }, []string{"supports[0].lines[0].tax withholding_line_invalid"}},
+		{"ISD line is read-only", func(w *Withholding) {
+			w.Supports[0].Lines[0] = WithholdingLine{Tax: WithholdingISD, Code: "4580", Base: dec("1000.00"), Percentage: dec("5"), Amount: dec("50.00")}
+		}, []string{"supports[0].lines[0].tax withholding_isd_unsupported"}},
+		{"ISD line is not checked any further", func(w *Withholding) {
+			w.Supports[0].Lines[0] = WithholdingLine{Tax: WithholdingISD, Code: " ", Base: dec("0"), Percentage: dec("-1"), Amount: dec("7.123")}
+		}, []string{"supports[0].lines[0].tax withholding_isd_unsupported"}},
 		{"empty code", func(w *Withholding) { w.Supports[0].Lines[0].Code = " " }, []string{"supports[0].lines[0].code withholding_line_invalid"}},
 		{"code of 6 characters", func(w *Withholding) { w.Supports[0].Lines[0].Code = "312345" }, []string{"supports[0].lines[0].code withholding_line_invalid"}},
 		{"code of 5 characters", func(w *Withholding) { w.Supports[0].Lines[0].Code = "3440A" }, nil},
@@ -271,9 +377,25 @@ func TestWithholdingValidate(t *testing.T) {
 			w.Supports[0].ForeignPayment = foreignPayment()
 			w.Supports[0].ForeignPayment.Country = "59300"
 		}, []string{"supports[0].foreign_payment support_foreign_payment_invalid"}},
-		{"payment abroad, country of 4 digits", func(w *Withholding) {
+		{"payment abroad, tax haven, country of 4 digits", func(w *Withholding) {
+			w.Supports[0].ForeignPayment = &ForeignPayment{Regime: RegimeTaxHaven, Country: "1100", SubjectToWithholding: true}
+		}, nil},
+		{"payment abroad, general regime, country of 4 digits", func(w *Withholding) {
 			w.Supports[0].ForeignPayment = foreignPayment()
 			w.Supports[0].ForeignPayment.Country = "1100"
+		}, []string{"supports[0].foreign_payment support_foreign_payment_invalid"}},
+		{"payment abroad, general regime, country outside the catalog", func(w *Withholding) {
+			w.Supports[0].ForeignPayment = foreignPayment()
+			w.Supports[0].ForeignPayment.Country = "999"
+		}, []string{"supports[0].foreign_payment support_foreign_payment_invalid"}},
+		{"payment abroad, preferential regime, country of 4 digits", func(w *Withholding) {
+			w.Supports[0].ForeignPayment = &ForeignPayment{Regime: RegimePreferential, Country: "1100"}
+		}, nil},
+		{"payment abroad, tax haven, country outside the catalog (form only)", func(w *Withholding) {
+			w.Supports[0].ForeignPayment = &ForeignPayment{Regime: RegimeTaxHaven, Country: "999"}
+		}, nil},
+		{"payment abroad, tax haven in Ecuador (form only)", func(w *Withholding) {
+			w.Supports[0].ForeignPayment = &ForeignPayment{Regime: RegimeTaxHaven, Country: "593"}
 		}, nil},
 		{"payment abroad, country with letters", func(w *Withholding) {
 			w.Supports[0].ForeignPayment = foreignPayment()
@@ -347,15 +469,31 @@ func TestWithholdingSpecialTaxpayerOfFiveFitsTheXSD(t *testing.T) {
 
 func TestSupportSubtotalSumsOnlyVATBases(t *testing.T) {
 	assertDec(t, "120.00", goldenWithholding().Supports[0].Subtotal())
-	s := SupportDocument{Taxes: []SupportTax{{TaxVAT, "4", dec("100.00"), dec("15.00")}, {TaxICE, "3011", dec("7.00"), dec("1.00")}}}
-	assertDec(t, "100.00", s.Subtotal())
+	s := SupportDocument{Taxes: []Tax{{Kind: TaxVAT, Code: "4", Base: dec("100.00"), Amount: dec("15.00")}, {Kind: TaxICE, Code: "3011", Base: dec("7.00"), Amount: dec("1.00")}}}
+	assertDec(t, "99.00", s.Subtotal(), "the ICE value is taken off the VAT bases")
+	assertDec(t, "30.00", goldenWithholdingICE().Supports[0].Subtotal())
+	s.Taxes = append(s.Taxes, Tax{Kind: TaxIRBPNR, Code: "5001", Base: dec("9.00"), Amount: dec("0.18")})
+	assertDec(t, "99.00", s.Subtotal(), "the IRBPNR is not taken off")
+}
+
+// The sums of a support document must fit the schema: 12 integer digits.
+func TestSupportSumsFitTheSchema(t *testing.T) {
+	w := goldenWithholdingICE()
+	s := &w.Supports[0]
+	s.Taxes = []Tax{
+		{Kind: TaxVAT, Code: "0", Base: dec("600000000000.00"), Amount: dec("0.00")},
+		{Kind: TaxVAT, Code: "6", Base: dec("600000000000.00"), Amount: dec("0.00")},
+	}
+	s.Total = dec("1200000000000.00")
+	s.Payments[0].Amount = s.Total
+	assert.Contains(t, problems(t, w.Validate()), "supports[0].total amount_too_many_decimals")
 }
 
 // secondSupport is a valid 12 % purchase invoice other than the sample's.
 func secondSupport() SupportDocument {
 	return SupportDocument{DocType: DocInvoice, Number: "001-001-000000124",
 		IssueDate: time.Date(2026, 11, 15, 0, 0, 0, 0, time.UTC), SustentoCode: "01",
-		Taxes: []SupportTax{{TaxVAT, "2", dec("50.00"), dec("6.00")}}, Total: dec("56.00"),
+		Taxes: []Tax{{Kind: TaxVAT, Code: "2", Base: dec("50.00"), Amount: dec("6.00")}}, Total: dec("56.00"),
 		Payments: []Payment{{Method: "20", Amount: dec("56.00")}},
 		Lines:    []WithholdingLine{{Tax: WithholdingRenta, Code: "312", Base: dec("50.00"), Percentage: dec("1.75"), Amount: dec("0.88")}}}
 }

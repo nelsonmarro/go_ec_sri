@@ -30,20 +30,21 @@ func PurchaseSettlement(w io.Writer, authorizedXML []byte, opts Options) error {
 	if err := checkAuthorized(p.Authorization); err != nil {
 		return err
 	}
+	m := newMetrics()
 	logo, err := prepareLogo(opts.Logo)
 	if err != nil {
 		return err
 	}
 	ps := p.PurchaseSettlement
-	head := issuerHeader(header{title: "LIQUIDACIÓN DE COMPRA", number: documentNumber(ps.Header),
+	head := issuerHeader(m, header{title: "LIQUIDACIÓN DE COMPRA", number: documentNumber(ps.Header),
 		issuer: ps.Issuer, key: ps.Header.AccessKey, auth: *p.Authorization, logo: logo})
 	return render(w, "la liquidación de compra",
 		head,
 		settlementTitle(),
-		partyBlock(ps.Supplier, ps.Header.IssueDate, ""),
-		itemsTable(ps.Lines, p.Totals.Lines),
-		invoiceTotalsBlock(ps.Payments, totalsRows(p.Totals)),
-		additionalInfoRows(ps.Additional),
+		partyBlock(m, ps.Supplier, ps.Header.IssueDate, ""),
+		itemsTable(m, ps.Lines, p.Totals.Lines),
+		reimbursementTable(m, ps.Reimbursements),
+		bottomBlock(m, ps.Additional, ps.Payments, totalsRows(p.Totals, productSubtotals(ps.Lines, p.Totals))),
 	)
 }
 

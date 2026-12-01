@@ -29,7 +29,7 @@ func (c CreditNote) Validate() error {
 		v.add("reason", CodeTextTooLong)
 	}
 	totals := c.Totals()
-	validateLines(&v, c.Lines, totals)
+	validateLines(&v, c.Lines, totals, true)
 	c.validateExactVAT(&v, totals)
 	validateAdditional(&v, c.Additional)
 	return v.result()

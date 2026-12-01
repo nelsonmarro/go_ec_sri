@@ -10,14 +10,16 @@ Librería Go para la facturación electrónica del SRI de Ecuador: clave de acce
 go get github.com/nelsonmarro/go_ec_sri@latest
 ```
 
+Requiere Go 1.27 o superior (la v0.1.0 pedía 1.26.1).
+
 ## Paquetes
 
 | Paquete | Qué hace |
 |---|---|
-| `github.com/nelsonmarro/go_ec_sri` (`sri`) | Clave de acceso, tipos, validación, XML de factura (01), liquidación de compra (03), nota de crédito (04), nota de débito (05), guía de remisión (06) y retención (07), lectura de esos XML, sobre `<autorizacion>`, explicación de mensajes del SRI. |
+| `github.com/nelsonmarro/go_ec_sri` (`sri`) | Clave de acceso, tipos, validación, XML de factura (01), liquidación de compra (03), nota de crédito (04), nota de débito (05), guía de remisión (06) y retención (07), lectura de esos XML (con lo que no se modela en `Unmodeled`), sobre `<autorizacion>`, catálogos (tarifas de IVA, formas de pago, países) y explicación de mensajes del SRI. |
 | `.../sign` | Firma XAdES-BES (SHA-1, lo que acepta el SRI) desde un `.p12` en memoria; `Inspect` lo valida. |
 | `.../soap` | Cliente de recepción y autorización. Una llamada por método; sin reintentos ni sondeo. |
-| `.../ride` | RIDE en PDF de los seis comprobantes autorizados. |
+| `.../ride` | RIDE en PDF de los seis comprobantes autorizados, con el texto medido con la letra real (sin que se encime) y el trazado del anexo 2 de la ficha técnica. |
 
 ## Ejemplo completo
 
@@ -101,7 +103,7 @@ func emitir(ctx context.Context, p12 []byte, password string) error {
 }
 ```
 
-`go doc` y los `Example…` de cada paquete traen más casos, todos compilados por `go test`: generar clave, validar, explicar un rechazo, leer un XML, los constructores de la nota de débito, la liquidación de compra, la guía de remisión y la retención con sustentos, `sri.SettleCreditVAT`, `sri.RUCCheckDigit` y `sri.TruncateText`. El ejemplo de arriba está en `Example_emit` (`example_test.go`) y la forma nueva de la v0.2.0 en `Example_migration`.
+`go doc` y los `Example…` de cada paquete traen más casos, todos compilados por `go test`: generar clave, validar, explicar un rechazo, leer un XML y revisar `Reproducible()`, la factura con ICE e IRBPNR, la de exportación y la de reembolsos, la nota de débito con desglose de IVA, la liquidación de compra, la guía de remisión y la retención con sustentos, `sri.Countries`, `sri.SettleCreditVAT`, `sri.RUCCheckDigit` y `sri.TruncateText`. El ejemplo de arriba está en `Example_emit` (`example_test.go`) y la forma nueva de la v0.2.0 en `Example_migration`.
 
 ## Errores de validación
 
@@ -122,16 +124,45 @@ Funciones de apoyo: `sri.VATRates()` (la tabla 17 de tarifas), `sri.RUCCheckDigi
 
 ## Documentos y versiones
 
-| Documento | Código | Esquema | Emite | Lee |
-|---|---|---|---|---|
-| Factura | 01 | 1.1.0 | sí | 1.0.0 y 1.1.0 |
-| Liquidación de compra | 03 | 1.1.0 | sí | 1.0.0 y 1.1.0 |
-| Nota de crédito | 04 | 1.1.0 | sí | 1.0.0 y 1.1.0 |
-| Nota de débito | 05 | 1.0.0 | sí | 1.0.0 |
-| Guía de remisión | 06 | 1.1.0 | sí | 1.0.0 y 1.1.0 |
-| Comprobante de retención | 07 | 2.0.0 | sí | 2.0.0 y 1.0.0 |
+| Documento | Código | Esquema | Emite | Lee | Además |
+|---|---|---|---|---|---|
+| Factura | 01 | 1.1.0 | sí | 1.0.0 y 1.1.0 | varias tarifas de IVA, ICE e IRBPNR, propina, unidad de medida y detalles por línea, guía de remisión, exportación, reembolsos, leyendas RIMPE |
+| Liquidación de compra | 03 | 1.1.0 | sí | 1.0.0 y 1.1.0 | reembolsos; sin ICE ni IRBPNR |
+| Nota de crédito | 04 | 1.1.0 | sí | 1.0.0 y 1.1.0 | ICE e IRBPNR, `ExactVAT` (IVA al centavo) |
+| Nota de débito | 05 | 1.0.0 | sí | 1.0.0 | desglose de IVA del documento (`VAT []VATBase`), ICE e IRBPNR (`OtherTaxes`) |
+| Guía de remisión | 06 | 1.1.0 | sí | 1.0.0 y 1.1.0 | varios destinatarios |
+| Comprobante de retención | 07 | 2.0.0 | sí | 2.0.0 y 1.0.0 | varios sustentos, proveedor del exterior, sustento con ICE, IRBPNR o propina; las retenciones de ISD solo se leen |
 
 El XML de salida se valida contra los XSD oficiales en las pruebas.
+
+### ICE e IRBPNR
+
+Quien llama da el tipo (`sri.TaxICE` o `sri.TaxIRBPNR`), el código, la tarifa, la base y el valor de cada uno en `Line.OtherTaxes` (factura y nota de crédito) o `DebitNote.OtherTaxes` (nota de débito). El ICE entra en la base del IVA y el IRBPNR no; la librería no calcula el valor ni lo valida contra la tabla 18. Caso base: 10 unidades a 2.00 con ICE `3054` (base 20.00, valor 2.00) e IRBPNR `5001` (`sri.IRBPNRCode`, base 10.00, valor 0.20) más una línea de 10.00, todo con IVA 15 %: subtotal 30.00, base de IVA 32.00, IVA 4.80, total 37.00 (`ExampleInvoiceXML_ice`). El subtotal por tarifa que imprime el RIDE no incluye el ICE. Una retención sobre un sustento con ICE o IRBPNR usa `SupportDocument.Subtotal()`: las bases de IVA menos el ICE.
+
+### Exportación y reembolsos
+
+```go
+inv.Buyer = sri.Party{IDType: sri.IDForeign, ID: "EXT12345", Name: "IMPORTADORA DE PRUEBA LLC"}
+inv.Export = &sri.Export{
+	Incoterm: "FOB", TotalIncoterm: "FOB", IncotermPlace: "GUAYAQUIL",
+	LoadingPort: "GUAYAQUIL", DestinationPort: "MIAMI",
+	OriginCountry: "593", DestinationCountry: "110", AcquisitionCountry: "110",
+	Freight: freight, Insurance: insurance, // flete, seguro, aduana y otros entran en el total
+}
+inv.Reimbursements = []sri.Reimbursement{{ // también en PurchaseSettlement
+	SupplierIDType: sri.IDRUC, SupplierID: "1790000000001", SupplierKind: sri.SupplierCompany,
+	Country: "593", DocType: sri.DocInvoice, Number: "001-002-000000045",
+	IssueDate: date, Authorization: auth,
+	Taxes: []sri.Tax{{Kind: sri.TaxVAT, Code: string(sri.VAT15), Base: base, Amount: vat}},
+}}
+base, tax := sri.ReimbursementTotals(inv.Reimbursements) // los tres totales del XML salen de aquí
+```
+
+Compilan y corren en `ExampleInvoiceXML_export` y `ExampleReimbursementTotals`. El incoterm es un formato (hasta 10 letras mayúsculas), no una lista oficial. El país de pago del proveedor es obligatorio en un reembolso (la ficha lo dice; el XSD lo deja opcional). `sri.Countries()` y `sri.ValidCountry` traen los 259 renglones de la tabla 25; tres nombres vienen truncados en la tabla oficial y se conservan como se imprimen.
+
+### Lo que la lectura no modela
+
+Cada `Parsed…` trae `Unmodeled []string` con los elementos del comprobante que la librería no modela (por ejemplo `infoFactura/totalSubsidio`: la ruta son los nombres locales de los elementos desde los hijos de la raíz, separados por `/`) y notas con prefijo `note:` (constantes `sri.UnmodeledNote…`) para lo que se lee pero no se volvería a emitir igual. Es `nil` si no hay nada. Las notas dicen, entre otras cosas, que los totales impresos no son los que se calculan (`note:printed-totals-differ`) o que un valor leído se imprimiría distinto (`note:value-not-kept-on-reissue`: otra moneda, una leyenda RIMPE desconocida, un plazo en meses, un texto con espacios irregulares, …). `Reproducible()` es verdadero solo si `Unmodeled` está vacío **y** el valor leído pasa `Validate` (por eso una retención 1.0.0 o de ISD, que no se emiten, da falso; un `Parsed…` vacío también). `Reproducible()` y `Unmodeled` suponen una entrada válida contra el esquema del SRI (un comprobante autorizado siempre lo es); de un XML que rompe el esquema solo se marca el caso barato de un elemento de valor único repetido bajo el mismo padre con valores distintos. Una reemisión reproducible es el mismo contenido, no los mismos bytes: se aceptan como diferencias la grafía de un número (1.5 y 1.50), los espacios alrededor de un valor, el atributo `id`, un elemento opcional vacío o ausente, el orden de elementos hermanos, la guía 1.0.0 que sale como 1.1.0 y los valores que la librería siempre deriva (propina y cargos de exportación en 0.00 cuando faltan; `codDocReemb` 41 y los tres totales de reembolsos). Además, una tarifa de IVA impresa distinta de la de su código, un código de ítem vacío (que se reemite como `GEN`) y un sustento de la guía sin `codDocSustento` hacen falso `Reproducible()`. **Regla para quien llama: si `!Reproducible()`, no vuelvas a emitir el valor leído**; muéstralo o conserva el XML original. Ver `ExampleParsedInvoice_Reproducible` y el contrato completo en `go doc sri.UnmodeledNoteExportWithoutComercioExterior`.
 
 ## Qué no hace
 
@@ -148,21 +179,28 @@ La librería es un motor de documentos, no una aplicación. **No** hace:
 
 ### Límites de la v0.2.0
 
+Solo lo que de verdad falta o difiere:
+
 - `Header.IssueDate`: se imprime su fecha de calendario (año, mes y día tal como vienen, en la zona del valor) en el XML y en la clave de acceso. Debe ser la fecha de Ecuador: usa `sri.Today()` o una columna `DATE`; un instante tomado en un servidor en UTC imprimiría el día siguiente después de las 19:00 de Ecuador.
-- **No emite** ICE ni IRBPNR: los lee (`Line.OtherTaxes`, `Totals.OtherTaxes`) y el RIDE los imprime. Un comprobante leído con ellos no se puede volver a emitir, `Validate` informa solo `line_other_tax_unsupported`, y no se emite una retención sobre una factura con ICE o IRBPNR.
-- Sin ISD, reembolsos, dividendos, banano ni exportación.
-- La retención admite varios sustentos y proveedores del exterior (08), pero el `Total` de un sustento debe ser exactamente las bases más los impuestos: una factura con propina no puede ser documento de sustento. Una base de IVA 15 % con IVA 0 se rechaza.
-- `ForeignPayment.Country` se revisa solo en la forma (3 o 4 dígitos; 593 se rechaza bajo el régimen 03): no hay catálogo de países (tabla 25 del ATS).
-- Propina: hasta el 10 % del subtotal sin impuestos (después de descuentos).
-- `DebitReason.VAT` no se recupera al leer una nota de débito de varios códigos de IVA (los importes impresos quedan en `Totals`).
-- Nota de crédito: `ExactVAT` ajusta el IVA de una tarifa a un centavo de base × tarifa. `CreditNote.Totals()` con `ExactVAT` solo tiene sentido después de `Validate`. Al leer no se rellena `CreditNote.ExactVAT`: una nota leída y reemitida imprime el IVA calculado (los importes impresos quedan en los `Totals` leídos).
+- **Liquidación de compra sin ICE ni IRBPNR**: su XSD solo admite IVA (`line_other_tax_unsupported`).
+- **El ICE y el IRBPNR no se calculan ni se validan contra la tabla 18**: quien llama da código, tarifa, base y valor. El código del IRBPNR (`sri.IRBPNRCode`, 5001) sale de los ejemplos de la ficha y tampoco se valida.
+- **`ExactVAT` solo en la nota de crédito**. `ParseCreditNote` lo llena cuando el IVA impreso está a un centavo del calculado sobre la misma base positiva; guarda el total por tarifa, no el reparto por línea (si difiere, `Unmodeled` lo dice). `CreditNote.Totals()` con `ExactVAT` solo tiene sentido después de `Validate`.
+- **Países**: se validan contra el catálogo con el régimen 01 (general), en exportación y en reembolsos; con los regímenes 02 y 03 solo en forma (remiten a las tablas 16 y 17 del ATS) y 593 se rechaza bajo el 03.
+- **ISD**: la retención de ISD se lee (`WithholdingISD`) y no se emite (`withholding_isd_unsupported`).
+- **Notas de crédito y de débito**: solo modifican una factura (01); otro `codDocModificado` no se lee. Una nota de débito impresa con el IVA a un centavo de base × tarifa no se reemite igual (se recalcula; `Unmodeled` lo dice con `note:debit-note-printed-vat-differs`).
+- **No se modelan** dividendos, banano, retención sobre reembolsos (códigos 41), subsidios, compensaciones, devolución de IVA, placa, rubros de terceros, el bloque `retenciones` de la factura, `tipoNegociable` ni máquina fiscal: si el XML los trae, aparecen en `Unmodeled`. Tampoco los detalles adicionales de la guía de remisión.
+- **Reembolsos**: no se exige que el total del documento sume lo de sus comprobantes, y la tolerancia de un centavo de IVA por comprobante no se puede ajustar.
+- **Retención sobre un sustento con propina**: la propina del sustento solo es de una factura (hasta el 10 % del subtotal) y, al leer, se infiere del exceso positivo del `importeTotal` sobre bases más impuestos: puede ser un descuadre de redondeo de otro sistema.
+- **RIMPE negocio popular**: la librería emite su leyenda del anexo 22 (el ambiente de pruebas del SRI la autorizó), pero ese XML **no valida contra el XSD publicado en 2022**, que solo admite la de emprendedor; una prueba lo fija. Al leer, cada leyenda vuelve como lo que es.
+- Propina de la factura: hasta el 10 % del subtotal sin impuestos (después de descuentos).
+- La exportación no inventa reglas que la ficha no da: no se exige un tipo de comprador ni un IVA, y el incoterm es un formato, no una lista.
 - Un `totalImpuesto` leído con base cero se conserva como está impreso y el RIDE muestra su fila «Subtotal».
-- Guía de remisión: el XSD no tiene `fechaEmision`; `Header.IssueDate` solo entra en la clave de acceso y una guía leída toma la fecha de la clave. Las fechas de traslado no se validan por rango de año (el XSD pide 20xx).
-- RIDE: los sustentos de la retención se rotulan FACTURA, NOTA DE VENTA, LIQUIDACIÓN o EXTERIOR. Los RIDE de la liquidación de compra (03), la nota de débito (05) y la guía de remisión (06) se cotejaron con el anexo 2 de la ficha técnica 2.34 y siguen su contenido, no su trazado exacto. Diferencias que quedan: el cuadro «Información adicional» va a todo el ancho debajo de los totales (el anexo lo pone junto a ellos); no están las columnas «Detalle adicional», «Subsidio» y «Precio sin subsidio» (el modelo no las tiene); no está la columna «Cód. Auxiliar» del detalle (cabría solo quitando ancho a las demás); y la forma de pago lleva el nombre del catálogo de la librería en mayúsculas («01 - EFECTIVO»), no el texto oficial completo («01 - SIN UTILIZACION DEL SISTEMA FINANCIERO»). «Información adicional» se imprime solo cuando el comprobante trae campos adicionales. Un logo debe ser un PNG o JPEG completo; otro formato o una imagen cortada da error.
-- La leyenda RIMPE es la única del XSD: emprendedor y negocio popular se imprimen igual y al leer vuelve como emprendedor.
+- Guía de remisión: el XSD no tiene `fechaEmision`; `Header.IssueDate` solo entra en la clave de acceso y una guía leída toma la fecha de la clave.
+- RIDE: sigue el anexo 2 de la ficha técnica 2.34 con estas diferencias: un solo cuadro con una línea divisoria donde el anexo dibuja dos; una fila más alta que lo que queda de la página pasa a la siguiente y los encabezados de las tablas no se repiten; la «Información adicional» va junto a los totales solo si cabe y, si no, en filas de ancho completo debajo (cada campo en su fila); en una nota de débito con ICE y varias tarifas se imprimen las bases («Base imponible IVA n %») en vez de «Subtotal n %»; no están las columnas de subsidio (el modelo no las tiene). Un logo debe ser un PNG o JPEG completo; otro formato o una imagen cortada da error.
 - El correo y el teléfono del comprador no se imprimen solos; agrégalos en `Additional` (ver el ejemplo).
 - Si la respuesta AUTORIZADO trae una fecha ilegible, `Authorization.Date` queda en cero; quien llama decide qué hacer.
 - La fecha de un comprobante leído vuelve a medianoche de Ecuador y los importes conservan la escala escrita en el XML.
+- Una retención admite varios sustentos y proveedores del exterior (08), pero el `Total` de un sustento debe ser exactamente bases más IVA más IRBPNR más propina. Una base de IVA 15 % con IVA 0 se rechaza.
 
 ## Migrar de la v0.1.0 a la v0.2.0
 
@@ -195,7 +233,7 @@ t.VATBase(sri.VAT0), t.VATBase(sri.VAT15), t.VATOf(sri.VAT15) // y t.VAT con tod
 sri.Withholding{Support: sri.SupportDocument{Subtotal0: s0, Subtotal15: s15, IVA: iva /* … */}, Lines: lines}
 // después: una entrada de Taxes por código de IVA, cada una con su Kind
 sri.Withholding{Supports: []sri.SupportDocument{{
-	Taxes: []sri.SupportTax{
+	Taxes: []sri.Tax{
 		{Kind: sri.TaxVAT, Code: string(sri.VAT0), Base: s0},
 		{Kind: sri.TaxVAT, Code: string(sri.VAT15), Base: s15, Amount: iva},
 	},
@@ -207,15 +245,25 @@ sri.Withholding{Supports: []sri.SupportDocument{{
 
 **Textos**: los de más de 300 caracteres ya no se cortan, dan `text_too_long`. Para cortar a la vista: `sri.TruncateText(s, sri.MaxTextLen)`. Un máximo cero o negativo da `""`.
 
-**Nombres**: `sri.Plan` → `sri.Reissue` (`ReissuePlan` no cambia; con `:=` no hay que tocar nada).
+**Nombres**: `sri.Plan` → `sri.Reissue` (`ReissuePlan` no cambia; con `:=` no hay que tocar nada). Con la retención, `Withholding.Support` → `Withholding.Supports` y `Withholding.Lines` → `Supports[i].Lines`.
+
+**Formas de pago** (`sri.PaymentMethods()`): los nombres son los oficiales de la tabla 24 («SIN UTILIZACION DEL SISTEMA FINANCIERO», «OTROS CON UTILIZACIÓN DEL SISTEMA FINANCIERO», …); si los mostrabas tal cual, la pantalla cambia. El RIDE los imprime como «01 - SIN UTILIZACION DEL SISTEMA FINANCIERO».
+
+**Lectura**: `Reproducible()` es un método con receptor por valor y exige también que el valor pase `Validate`. `ParseCreditNote` ahora llena `ExactVAT` cuando el IVA impreso está a un centavo del calculado, así que una nota leída y reemitida conserva ese IVA. `ParseWithholding` lee las retenciones de ISD (`WithholdingISD`); `Validate` las rechaza (`withholding_isd_unsupported`) porque no se emiten. Todos los `Parsed…` traen `Unmodeled` y `Reproducible()`: si es falso, no reemitas el valor leído.
+
+**`LineTotals`**: ganó el campo `VATBase` (la base del IVA de la línea) en medio de la estructura: un literal sin nombres de campo deja de compilar. Usa literales con nombres de campo.
+
+**Consumidor final**: ya no necesita nombre.
 
 **Contribuyente especial en la retención**: de 3 a 5 caracteres (la v0.1.0 podía armar un XML inválido con más). Valida el campo al guardar al emisor.
 
-**Cambios de comportamiento**: `Validate` sobre un documento con ICE o IRBPNR informa solo `line_other_tax_unsupported`; los RIDE imprimen la fila «Subtotal sin impuestos» y «Información adicional» solo cuando el comprobante trae campos adicionales (una prueba que compare el texto del PDF puede necesitar ajuste), rotulan «Dirección Sucursal» y la forma de pago «01 - EFECTIVO» en una tabla «Forma de pago» / «Valor», y `ExplainFor(sri.DocWithholding, …)` con el código 52 explica el porcentaje de retención.
+**Cambios de comportamiento**: ICE e IRBPNR ahora se emiten (factura, nota de crédito y nota de débito) y se validan; la liquidación de compra los sigue rechazando con `line_other_tax_unsupported`. Los RIDE tienen el trazado nuevo del anexo 2 (una prueba que compare el texto del PDF puede necesitar ajuste): texto medido con la letra real, columnas «Cód. Auxiliar» y «Detalle adicional» solo cuando se usan, unidad tras la cantidad, abajo «Información adicional» y «Forma de pago» a la izquierda y los totales a la derecha (la información adicional que no cabe junto a los totales baja a filas de ancho completo), fila «Subtotal sin impuestos», «Subtotal n %» sin el ICE, «Dirección Sucursal», cuadro de exportación y de reembolsos, ambas leyendas RIMPE, «Guía Remisión» y la etiqueta ISD. `ExplainFor(sri.DocWithholding, …)` con el código 52 explica el porcentaje de retención.
 
 **Límites que ahora se validan**: el motivo de una nota de crédito de más de 300 caracteres da `text_too_long` (el motivo vacío sigue siendo `credit_note_reason_required`); las fechas deben estar entre los años 2000 y 2099; los importes y cantidades admiten hasta 12 dígitos enteros (`amount_too_many_decimals`); el plazo de pago (`TermDays`) admite hasta 14 dígitos (`payment_amount_invalid`). Antes se emitían y los rechazaba el esquema del SRI.
 
-**Totales por código**: `Totals.VATBase(code)` y `Totals.VATOf(code)` reemplazan a `Subtotal0` y `Subtotal15`. En la guía de remisión los destinatarios son `[]sri.GuideRecipient`.
+**Totales por código**: `Totals.VATBase(code)` y `Totals.VATOf(code)` reemplazan a `Subtotal0` y `Subtotal15`.
+
+**Lista de lo que desapareció de la API de la v0.1.0** (todo lo demás de `sri`, `ride`, `sign` y `soap` sigue igual): `Line.TaxRate`, `Totals.Subtotal0`, `Totals.Subtotal15`, `Withholding.Support`, `Withholding.Lines`, `SupportDocument.Subtotal0`, `SupportDocument.Subtotal15`, `SupportDocument.IVA` y el tipo `Plan` (ahora `Reissue`). Lo nuevo (comprobantes 03, 05 y 06 —la nota de débito con su desglose de IVA en `DebitNote.VAT []VATBase`—, `Tax`, ICE, exportación, reembolsos, países, `Unmodeled`) no necesita migración.
 
 ## Prueba contra el SRI real
 
@@ -237,6 +285,7 @@ Sin variables se salta. Cada documento es un subtest independiente. Una falla de
 | `SRI_TEST_LAST_01`, `_03`, `_04`, `_05`, `_06`, `_07` | último secuencial usado de cada tipo; la prueba usa los siguientes (si falta, ese tipo se salta) |
 | `SRI_TEST_ENVIRONMENT` | si se define, debe decir pruebas (`1`, `test` o `pruebas`); con otro valor la prueba se niega a correr |
 | `SRI_TEST_EXPLORE_FOREIGN_NO_PAYMENT` | `true` activa el caso exploratorio de una retención a un proveedor del exterior sin `ForeignPayment` (solo informa) |
+| `SRI_TEST_EXPLORE_RIMPE_POPULAR`, `SRI_TEST_EXPLORE_RIMPE_ENTREPRENEUR` | `true` activa el caso de una factura con la leyenda RIMPE de negocio popular o de emprendedor (solo informan, nunca fallan la suite) |
 
 ## Licencia
 

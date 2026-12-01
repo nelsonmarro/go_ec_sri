@@ -19,9 +19,43 @@ func TestPurchaseSettlementXMLGolden(t *testing.T) {
 	assert.Equal(t, settlementKey, got.AccessKey)
 }
 
+// settlementReimbursementKey is the hand-built access key of
+// goldenSettlementReimbursement: date 20112026, type 03, RUC 1790000002001,
+// environment 1, series 001001, sequential 4, code 12345678, emission 1 and
+// its check digit.
+const settlementReimbursementKey = "2011202603179000000200110010010000000041234567811"
+
+// goldenSettlementReimbursement is the settlement golden with the voucher of
+// the ficha técnica example (VAT 15 % on 100.00 is 15.00).
+func goldenSettlementReimbursement() PurchaseSettlement {
+	p := goldenSettlement()
+	p.Header.Sequential = "000000004"
+	p.Header.AccessKey = settlementReimbursementKey
+	p.Reimbursements = []Reimbursement{validReimbursement()}
+	return p
+}
+
+func TestPurchaseSettlementXMLReimbursementGolden(t *testing.T) {
+	got, err := PurchaseSettlementXML(goldenSettlementReimbursement())
+	require.NoError(t, err)
+	assert.Equal(t, string(readGolden(t, "purchase_settlement_03_reimbursement.golden.xml")), string(got.XML))
+	assert.Equal(t, settlementReimbursementKey, got.AccessKey)
+	validateXSD(t, purchaseSettlementXSD, got.XML)
+	x := string(got.XML)
+	assert.Contains(t, x, "<totalDescuento>0.00</totalDescuento><codDocReembolso>41</codDocReembolso><totalComprobantesReembolso>115.00</totalComprobantesReembolso><totalBaseImponibleReembolso>100.00</totalBaseImponibleReembolso><totalImpuestoReembolso>15.00</totalImpuestoReembolso><totalConImpuestos>")
+	assert.Contains(t, x, "</detalles><reembolsos><reembolsoDetalle>")
+	assert.Contains(t, x, "<estabDocReembolso>001</estabDocReembolso><ptoEmiDocReembolso>002</ptoEmiDocReembolso><secuencialDocReembolso>000000045</secuencialDocReembolso>")
+	assert.Contains(t, x, "<codPaisPagoProveedorReembolso>593</codPaisPagoProveedorReembolso><tipoProveedorReembolso>02</tipoProveedorReembolso>")
+	validateXSD(t, purchaseSettlementXSD, got.XML)
+}
+
 func TestPurchaseSettlementXMLValidatesAgainstXSD(t *testing.T) {
 	cases := map[string]func(*PurchaseSettlement){
 		"mixed (golden)": func(*PurchaseSettlement) {},
+		"two vouchers, with a country, a cedula and an ICE": func(p *PurchaseSettlement) {
+			p.Reimbursements = []Reimbursement{validReimbursement(), secondReimbursement()}
+			p.Reimbursements[1].Country = "593"
+		},
 		"only 0 %":       func(p *PurchaseSettlement) { p.Lines = p.Lines[:1]; settlementPayAll(p) },
 		"only 5 %":       func(p *PurchaseSettlement) { p.Lines = []Line{line("1", "10.10", "0", VAT5)}; settlementPayAll(p) },
 		"the nine rates": func(p *PurchaseSettlement) { p.Lines = goldenInvoiceRates().Lines; settlementPayAll(p) },

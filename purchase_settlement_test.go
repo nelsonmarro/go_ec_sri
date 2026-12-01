@@ -1,6 +1,7 @@
 package sri
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -50,8 +51,14 @@ func TestPurchaseSettlementValidate(t *testing.T) {
 		"no lines":          {func(p *PurchaseSettlement) { p.Lines = nil }, []string{"lines lines_required", "payments payments_total_mismatch"}},
 		"no payments":       {func(p *PurchaseSettlement) { p.Payments = nil }, []string{"payments payments_required"}},
 		"payments mismatch": {func(p *PurchaseSettlement) { p.Payments[0].Amount = dec("147.99") }, []string{"payments payments_total_mismatch"}},
+		"an IRBPNR is not accepted either": {func(p *PurchaseSettlement) {
+			p.Lines[0].OtherTaxes = []Tax{{Kind: TaxIRBPNR, Code: "5001", Base: dec("1.00"), Rate: dec("0.02"), Amount: dec("0.02")}}
+		}, []string{"lines[0].other_taxes line_other_tax_unsupported"}},
+		"an invalid entry is the unsupported one, not other_tax_invalid": {func(p *PurchaseSettlement) {
+			p.Lines[0].OtherTaxes = []Tax{{Kind: TaxVAT, Code: ""}}
+		}, []string{"lines[0].other_taxes line_other_tax_unsupported"}},
 		"other taxes": {func(p *PurchaseSettlement) {
-			p.Lines[0].OtherTaxes = []LineTax{{Kind: TaxICE, Code: "3011", Base: dec("125.00"), Rate: dec("10"), Amount: dec("12.50")}}
+			p.Lines[0].OtherTaxes = []Tax{{Kind: TaxICE, Code: "3011", Base: dec("125.00"), Rate: dec("10"), Amount: dec("12.50")}}
 		}, []string{"lines[0].other_taxes line_other_tax_unsupported"}},
 		"key of another series":                    {func(p *PurchaseSettlement) { p.Header.Establishment = "002" }, []string{"header.access_key access_key_mismatch"}},
 		"invalid supplier RUC":                     {func(p *PurchaseSettlement) { p.Supplier = Party{IDType: IDRUC, ID: "123", Name: "X"} }, []string{"supplier.id party_ruc_invalid"}},
@@ -64,4 +71,14 @@ func TestPurchaseSettlementValidate(t *testing.T) {
 			assert.Equal(t, c.want, problems(t, p.Validate()))
 		})
 	}
+}
+
+func TestPurchaseSettlementLineLimits(t *testing.T) {
+	p := goldenSettlement()
+	p.Lines[0].VAT = VATCode("9")
+	assert.Equal(t, []string{"lines[0].vat line_tax_rate_unsupported"}, problems(t, p.Validate()))
+
+	p = goldenSettlement()
+	p.Lines[0].Description = strings.Repeat("d", 301)
+	assert.Equal(t, []string{"lines[0].description text_too_long"}, problems(t, p.Validate()))
 }

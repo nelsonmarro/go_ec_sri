@@ -53,7 +53,7 @@ func WithholdingXML(w Withholding) (Built, error) {
 }
 
 // supportXML is the docSustento with its taxes, withholdings and payments.
-// Validate guarantees that the taxes are VAT with a positive total base, so
+// Validate guarantees at least one VAT entry with a positive total base, so
 // impuestosDocSustento is never empty.
 func supportXML(s SupportDocument) xmlDocSustento {
 	d := xmlDocSustento{
@@ -76,8 +76,12 @@ func supportXML(s SupportDocument) xmlDocSustento {
 		d.PagoRegFis = siNo(f.PreferentialRegime)
 	}
 	for _, t := range s.Taxes {
-		rate, _ := VATCode(t.Code).Rate()
-		d.Impuestos = append(d.Impuestos, xmlSupportTax{CodImpuestoDocSustento: vatTaxCode, CodigoPorcentaje: t.Code,
+		// The VAT prints the rate of its code; ICE and IRBPNR the rate given.
+		rate := t.Rate
+		if t.Kind == TaxVAT {
+			rate, _ = VATCode(t.Code).Rate()
+		}
+		d.Impuestos = append(d.Impuestos, xmlSupportTax{CodImpuestoDocSustento: string(t.Kind), CodigoPorcentaje: t.Code,
 			BaseImponible: t.Base.StringFixed(2), Tarifa: rate.String(), ValorImpuesto: t.Amount.StringFixed(2)})
 	}
 	for _, l := range s.Lines {

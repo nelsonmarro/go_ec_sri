@@ -7,13 +7,14 @@ import (
 
 // xmlPurchaseSettlement is the purchase settlement (03), schema version 1.1.0.
 type xmlPurchaseSettlement struct {
-	XMLName               xml.Name          `xml:"liquidacionCompra"`
-	ID                    string            `xml:"id,attr"`
-	Version               string            `xml:"version,attr"`
-	InfoTributaria        xmlInfoTributaria `xml:"infoTributaria"`
-	InfoLiquidacionCompra xmlSettlementInfo `xml:"infoLiquidacionCompra"`
-	Detalles              []xmlInvoiceLine  `xml:"detalles>detalle"`
-	InfoAdicional         *xmlInfoAdicional `xml:"infoAdicional,omitempty"`
+	XMLName               xml.Name           `xml:"liquidacionCompra"`
+	ID                    string             `xml:"id,attr"`
+	Version               string             `xml:"version,attr"`
+	InfoTributaria        xmlInfoTributaria  `xml:"infoTributaria"`
+	InfoLiquidacionCompra xmlSettlementInfo  `xml:"infoLiquidacionCompra"`
+	Detalles              []xmlInvoiceLine   `xml:"detalles>detalle"`
+	Reembolsos            *xmlReimbursements `xml:"reembolsos"`
+	InfoAdicional         *xmlInfoAdicional  `xml:"infoAdicional,omitempty"`
 }
 
 type xmlSettlementInfo struct {
@@ -27,6 +28,10 @@ type xmlSettlementInfo struct {
 	DireccionProveedor          string               `xml:"direccionProveedor,omitempty"`
 	TotalSinImpuestos           string               `xml:"totalSinImpuestos"`
 	TotalDescuento              string               `xml:"totalDescuento"`
+	CodDocReembolso             string               `xml:"codDocReembolso,omitempty"`
+	TotalComprobantesReembolso  string               `xml:"totalComprobantesReembolso,omitempty"`
+	TotalBaseImponibleReembolso string               `xml:"totalBaseImponibleReembolso,omitempty"`
+	TotalImpuestoReembolso      string               `xml:"totalImpuestoReembolso,omitempty"`
 	TotalConImpuestos           []xmlInvoiceTotalTax `xml:"totalConImpuestos>totalImpuesto"`
 	ImporteTotal                string               `xml:"importeTotal"`
 	Moneda                      string               `xml:"moneda"`
@@ -66,6 +71,9 @@ func PurchaseSettlementXML(p PurchaseSettlement) (Built, error) {
 			Moneda:                      currency,
 		},
 	}
+	si := &doc.InfoLiquidacionCompra
+	si.CodDocReembolso, si.TotalComprobantesReembolso, si.TotalBaseImponibleReembolso, si.TotalImpuestoReembolso = reimbursementTotals(p.Reimbursements)
+	doc.Reembolsos = buildReimbursements(p.Reimbursements)
 	for _, t := range taxTotals(totals) {
 		doc.InfoLiquidacionCompra.TotalConImpuestos = append(doc.InfoLiquidacionCompra.TotalConImpuestos, xmlInvoiceTotalTax(t))
 	}
@@ -79,10 +87,10 @@ func PurchaseSettlementXML(p PurchaseSettlement) (Built, error) {
 	for i, l := range p.Lines {
 		doc.Detalles = append(doc.Detalles, xmlInvoiceLine{
 			CodigoPrincipal: lineCode(l.Code), CodigoAuxiliar: normalizeText(l.AuxCode),
-			Descripcion: normalizeText(l.Description),
-			Cantidad:    l.Quantity.StringFixed(6), PrecioUnitario: l.UnitPrice.StringFixed(6),
+			Descripcion: normalizeText(l.Description), UnidadMedida: normalizeText(l.Unit),
+			Cantidad: l.Quantity.StringFixed(6), PrecioUnitario: l.UnitPrice.StringFixed(6),
 			Descuento: l.Discount.StringFixed(2), PrecioTotalSinImpuesto: totals.Lines[i].Subtotal.StringFixed(2),
-			Impuestos: lineTax(l, totals.Lines[i]),
+			Detalles: lineDetails(l), Impuestos: lineTax(l, totals.Lines[i]),
 		})
 	}
 	doc.InfoAdicional = infoAdicional(p.Additional)

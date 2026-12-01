@@ -7,9 +7,11 @@ import (
 
 // Field lengths of the SRI schemas: names, addresses, descriptions, reasons
 // and additional fields take up to 300 characters; item codes up to 25;
-// passports and foreign identifications up to 20.
+// passports and foreign identifications up to 20; the unit of
+// measure of a line up to 50.
 const (
 	MaxTextLen = 300
+	MaxUnitLen = 50
 	MaxCodeLen = 25
 	MaxIDLen   = 20
 )

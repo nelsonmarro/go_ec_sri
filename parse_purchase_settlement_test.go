@@ -155,8 +155,10 @@ func TestParsePurchaseSettlementRefuses(t *testing.T) {
 			`la liquidación de compra tiene un impuesto que su esquema no admite: "5/5001"`},
 		"an ICE in the totals": {strings.Replace(golden, total0, "<codigo>3</codigo><codigoPorcentaje>3051</codigoPorcentaje><baseImponible>125.00</baseImponible>", 1),
 			`la liquidación de compra tiene un impuesto que su esquema no admite: "3/3051"`},
-		"reembolsos": {strings.Replace(golden, "</detalles>", "</detalles><reembolsos><reembolsoDetalle></reembolsoDetalle></reembolsos>", 1),
-			"la liquidación de compra tiene reembolsos, que esta versión no lee"},
+		"reimbursement totals without vouchers": {withoutVouchers(string(readGolden(t, "purchase_settlement_03_reimbursement.golden.xml"))),
+			"el documento imprime totales de reembolso pero no trae comprobantes"},
+		"reimbursement total that is not the sum": {strings.Replace(string(readGolden(t, "purchase_settlement_03_reimbursement.golden.xml")), "<totalImpuestoReembolso>15.00<", "<totalImpuestoReembolso>15.01<", 1),
+			"totalImpuestoReembolso impreso 15.01 no es la suma de los comprobantes (15.00)"},
 		"an invoice":    {string(readGolden(t, "invoice_01.golden.xml")), "el XML no es una liquidación de compra (03)"},
 		"wrong codDoc":  {strings.Replace(golden, "<codDoc>03</codDoc>", "<codDoc>01</codDoc>", 1), "el XML no es una liquidación de compra (03)"},
 		"no info block": {strings.Replace(strings.Replace(golden, "<infoLiquidacionCompra>", "<otra>", 1), "</infoLiquidacionCompra>", "</otra>", 1), "falta infoLiquidacionCompra"},
@@ -169,4 +171,46 @@ func TestParsePurchaseSettlementRefuses(t *testing.T) {
 			require.EqualError(t, err, prefix+c.want)
 		})
 	}
+}
+
+// The settlement with a voucher reads back field by field and re-issues the
+// same bytes; with two vouchers, a country and an ICE too.
+func TestParsePurchaseSettlementReimbursementRoundTrip(t *testing.T) {
+	in := goldenSettlementReimbursement()
+	p, err := ParsePurchaseSettlement(readGolden(t, "purchase_settlement_03_reimbursement.golden.xml"))
+	require.NoError(t, err)
+	require.Len(t, p.PurchaseSettlement.Reimbursements, 1)
+	assert.Equal(t, "001-002-000000045", p.PurchaseSettlement.Reimbursements[0].Number)
+	assertSameReimbursements(t, in.Reimbursements, p.PurchaseSettlement.Reimbursements)
+	assertDec(t, "148.00", p.Totals.Total, "total")
+	assert.NoError(t, p.PurchaseSettlement.Validate())
+	again, err := PurchaseSettlementXML(p.PurchaseSettlement)
+	require.NoError(t, err)
+	assert.Equal(t, string(readGolden(t, "purchase_settlement_03_reimbursement.golden.xml")), string(again.XML), "re-issuing gives the same bytes")
+
+	in.Reimbursements = []Reimbursement{validReimbursement(), secondReimbursement()}
+	in.Reimbursements[1].Country = "593"
+	built, err := PurchaseSettlementXML(in)
+	require.NoError(t, err)
+	p, err = ParsePurchaseSettlement(built.XML)
+	require.NoError(t, err)
+	assertSameReimbursements(t, in.Reimbursements, p.PurchaseSettlement.Reimbursements)
+	again, err = PurchaseSettlementXML(p.PurchaseSettlement)
+	require.NoError(t, err)
+	assert.Equal(t, string(built.XML), string(again.XML))
+}
+
+// withoutVouchers cuts the reembolsos block out of a document.
+func withoutVouchers(x string) string {
+	return x[:strings.Index(x, "<reembolsos>")] + x[strings.Index(x, "</reembolsos>")+len("</reembolsos>"):]
+}
+
+// The compensations of a voucher are listed, not refused (see Unmodeled).
+func TestParsePurchaseSettlementReimbursementCompensationsAreUnmodeled(t *testing.T) {
+	g := string(readGolden(t, "purchase_settlement_03_reimbursement.golden.xml"))
+	x := strings.Replace(g, "</detalleImpuestos></reembolsoDetalle>", "</detalleImpuestos><compensacionesReembolso></compensacionesReembolso></reembolsoDetalle>", 1)
+	require.NotEqual(t, g, x)
+	p, err := ParsePurchaseSettlement([]byte(x))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"reembolsos/reembolsoDetalle/compensacionesReembolso"}, p.Unmodeled)
 }

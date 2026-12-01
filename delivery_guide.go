@@ -47,7 +47,7 @@ type GuideRecipient struct {
 
 // GuideSupport is the sustento of a transfer: an invoice.
 type GuideSupport struct {
-	// DocType must be DocInvoice.
+	// DocType must be DocInvoice; empty means DocInvoice.
 	DocType DocType
 	// Number is 001-001-000000123.
 	Number string
@@ -134,7 +134,7 @@ func (r GuideRecipient) validate(v *validation, p string) {
 		v.add(p+".route", CodeTextTooLong)
 	}
 	if s := r.Support; s != nil {
-		if s.DocType != DocInvoice || !documentNumber.MatchString(s.Number) || !validCalendarDate(s.IssueDate) ||
+		if (s.DocType != DocInvoice && s.DocType != "") || !documentNumber.MatchString(s.Number) || !validCalendarDate(s.IssueDate) ||
 			(s.Authorization != "" && !supportAuthorization.MatchString(s.Authorization)) {
 			v.add(p+".support", CodeGuideSupportInvalid)
 		}

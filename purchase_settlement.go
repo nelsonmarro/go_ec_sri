@@ -6,10 +6,13 @@ type PurchaseSettlement struct {
 	Header Header
 	Issuer Issuer
 	// Supplier is who sold; a final consumer is refused.
-	Supplier   Party
-	Lines      []Line
-	Payments   []Payment
-	Additional []AdditionalField
+	Supplier Party
+	Lines    []Line
+	Payments []Payment
+	// Reimbursements are the vouchers of a reembolso de gastos; empty for
+	// an ordinary settlement.
+	Reimbursements []Reimbursement
+	Additional     []AdditionalField
 }
 
 // Totals computes the settlement totals from its lines (see computeTotals).
@@ -24,8 +27,9 @@ func (p PurchaseSettlement) Validate() error {
 	p.Header.validate(&v, DocPurchaseSettlement, p.Issuer.RUC)
 	p.Supplier.validate(&v, "supplier", CodeSettlementFinalConsumer)
 	totals := p.Totals()
-	validateLines(&v, p.Lines, totals)
+	validateLines(&v, p.Lines, totals, false)
 	validatePayments(&v, "payments", p.Payments, totals.Total)
+	validateReimbursements(&v, p.Reimbursements)
 	validateAdditional(&v, p.Additional)
 	return v.result()
 }

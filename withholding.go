@@ -110,11 +110,17 @@ var foreignCountry = regexp.MustCompile(`^\d{3,4}$`)
 const ecuadorCountry = "593"
 
 // valid reports whether the payment abroad is well formed: a known regime, a
-// country of 3 or 4 digits (not Ecuador under a preferential regime) and
-// pagExtSujRetNorLeg only without a double-taxation treaty.
+// country of 3 or 4 digits (in the country catalog under the general regime,
+// not Ecuador under a preferential regime; the tables of the other two
+// regimes are not shipped) and pagExtSujRetNorLeg only without a
+// double-taxation treaty.
 func (f ForeignPayment) valid() bool {
 	switch f.Regime {
-	case RegimeGeneral, RegimeTaxHaven:
+	case RegimeGeneral:
+		if !ValidCountry(f.Country) {
+			return false
+		}
+	case RegimeTaxHaven:
 	case RegimePreferential:
 		if f.Country == ecuadorCountry {
 			return false
@@ -125,56 +131,102 @@ func (f ForeignPayment) valid() bool {
 	return foreignCountry.MatchString(f.Country) && !(f.DoubleTaxTreaty && f.SubjectToWithholding)
 }
 
-// validateTaxes checks each tax of the support document and the total. A tax
-// is invalid when it is not VAT, its code is unknown or repeated, or its base
-// or value is negative or has more than 2 decimals; the value of a valid tax
-// is base × rate ÷ 100 rounded to the cent, within one cent. The sums are only
-// compared with the total when every tax is valid, since they would not mean
-// anything otherwise.
+// validateTaxes checks each tax of the support document and the total. A VAT
+// entry is invalid when its code is unknown or repeated, it has a rate, or its
+// base or value is negative or has more than 2 decimals; the value of a valid
+// VAT entry is base × rate ÷ 100 rounded to the cent, within one cent. An ICE
+// or IRBPNR entry is invalid when its code is not 1 to 4 digits or repeats
+// (same kind and code), its rate is negative, has more than 2 decimals or more
+// than 3 digits (totalDigits of tarifa), or its base or value is negative or
+// has more than 2 decimals; its value is not recomputed. The total is the VAT
+// bases plus the VAT plus the IRBPNR, and the subtotal (the VAT bases less the
+// ICE) cannot be negative. The sums are only compared with the total when
+// every tax is valid, since they would not mean anything otherwise; the total
+// itself is held to 12 integer digits, which bounds every sum that makes it.
+// The total also includes the tip, which is invalid when negative, with more
+// than 2 decimals, not zero outside an invoice or above 10 % of the subtotal;
+// with an invalid tip the total is not compared (the tip is the problem).
 func (s SupportDocument) validateTaxes(v *validation, prefix string) {
 	structural := len(s.Taxes) > 0
 	if !structural {
 		v.add(prefix+".taxes", CodeSupportTaxInvalid)
 	}
-	seen := map[string]bool{}
-	var bases, values decimal.Decimal
+	seen := map[[2]string]bool{}
+	var bases, vat, ice, irbpnr decimal.Decimal
 	for k, t := range s.Taxes {
 		p := fmt.Sprintf("%s.taxes[%d]", prefix, k)
-		rate, known := VATCode(t.Code).Rate()
-		valid := t.Kind == TaxVAT && known && !seen[t.Code] &&
+		key := [2]string{string(t.Kind), t.Code}
+		valid := !seen[key] &&
 			!t.Base.IsNegative() && !tooManyDecimals(t.Base, moneyPlaces) &&
 			!t.Amount.IsNegative() && !tooManyDecimals(t.Amount, moneyPlaces)
-		seen[t.Code] = true
+		var rate decimal.Decimal
+		switch t.Kind {
+		case TaxVAT:
+			var known bool
+			rate, known = VATCode(t.Code).Rate()
+			valid = valid && known && t.Rate.IsZero()
+		case TaxICE, TaxIRBPNR:
+			valid = valid && otherTaxCode.MatchString(t.Code) && !t.Rate.IsNegative() &&
+				t.Rate.Equal(t.Rate.Round(2)) && significantDigits(t.Rate) <= maxSupportRateDigits
+		default:
+			valid = false
+		}
+		seen[key] = true
 		if !valid {
 			v.add(p, CodeSupportTaxInvalid)
 			structural = false
 			continue
 		}
-		bases, values = bases.Add(t.Base), values.Add(t.Amount)
-		// A zero rate (0 %, not subject, exempt) allows no tolerance.
-		if t.Amount.Sub(withholdingAmount(t.Base, rate)).Abs().GreaterThan(oneCent) || (rate.IsZero() && !t.Amount.IsZero()) {
-			v.add(p+".amount", CodeSupportTotalsMismatch)
+		switch t.Kind {
+		case TaxVAT:
+			bases, vat = bases.Add(t.Base), vat.Add(t.Amount)
+			// A zero rate (0 %, not subject, exempt) allows no tolerance.
+			if t.Amount.Sub(withholdingAmount(t.Base, rate)).Abs().GreaterThan(oneCent) || (rate.IsZero() && !t.Amount.IsZero()) {
+				v.add(p+".amount", CodeSupportTotalsMismatch)
+			}
+		case TaxICE:
+			ice = ice.Add(t.Amount)
+		case TaxIRBPNR:
+			irbpnr = irbpnr.Add(t.Amount)
 		}
+	}
+	tipBad := s.Tip.IsNegative() || tooManyDecimals(s.Tip, moneyPlaces) ||
+		(!s.Tip.IsZero() && s.DocType != DocInvoice) ||
+		(s.Tip.IsPositive() && s.Tip.GreaterThan(s.Subtotal().Mul(maxTipRate)))
+	if tipBad {
+		v.add(prefix+".tip", CodeSupportTipInvalid)
 	}
 	decimals := tooManyDecimals(s.Total, moneyPlaces)
 	if decimals {
 		v.add(prefix+".total", CodeAmountTooManyDecimals)
 	}
-	if s.Total.IsNegative() || (structural && !decimals && (!bases.IsPositive() || !bases.Add(values).Equal(s.Total))) {
+	if s.Total.IsNegative() || (structural && !decimals && !tipBad &&
+		(!bases.IsPositive() || bases.Sub(ice).IsNegative() || !bases.Add(vat).Add(irbpnr).Add(s.Tip).Equal(s.Total))) {
 		v.add(prefix+".total", CodeSupportTotalsMismatch)
 	}
 }
 
-// validateWithholdingLines checks each line and, when its tax, base and
+// maxSupportRateDigits is totalDigits of tarifa in the support document of the
+// 07 schema.
+const maxSupportRateDigits = 3
+
+// validateWithholdingLines checks each line (an ISD line only gets its own
+// error: it is read, never issued) and, when its tax, base and
 // percentage are valid, that its amount is base × percentage rounded to the
 // cent, within one cent.
 func validateWithholdingLines(v *validation, prefix string, lines []WithholdingLine) {
 	if len(lines) == 0 {
-		v.add(prefix, CodeLinesRequired)
+		v.add(prefix, CodeWithholdingLinesRequired)
 		return
 	}
 	for i, l := range lines {
 		p := fmt.Sprintf("%s[%d]", prefix, i)
+		if l.Tax == WithholdingISD {
+			// Read from other systems' receipts, never issued: the rest of the
+			// line is not judged.
+			v.add(p+".tax", CodeWithholdingISDUnsupported)
+			continue
+		}
 		ok := true
 		bad := func(field, code string) {
 			v.add(p+"."+field, code)

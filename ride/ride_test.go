@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/johnfercher/maroto/v2/pkg/consts/fontstyle"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -161,7 +162,7 @@ func TestInvoicePrintsTheAuthorizedData(t *testing.T) {
 		"No. 001-001-000000007", "1811202601179000000200110010010000000071234567818", "18/11/2026 10:30:00",
 		"AMBIENTE: PRUEBAS", "R.U.C.: 1790000002001", "Identificación: 1790000000001", "Fecha Emisión: 18/11/2026",
 		"Subtotal 15 %", "IVA 15 %", "133.00", "15.00", "P-002", "2.00", "10.00", "18.00",
-		"20 - TRANSFERENCIA U OTROS CON EL SISTEMA", "FINANCIERO (plazo: 30 días)",
+		"20 - OTROS CON UTILIZACIÓN DEL SISTEMA FINANCIERO (plazo: 30 días)",
 	} {
 		assert.Contains(t, texts, want)
 	}
@@ -292,19 +293,12 @@ func TestQuantityFormat(t *testing.T) {
 	}
 }
 
-func TestWrapText(t *testing.T) {
-	assert.Equal(t, []string{""}, wrapText("", 10))
-	assert.Equal(t, []string{"uno dos", "tres"}, wrapText("uno dos tres", 8))
-	assert.Equal(t, []string{"abcd", "efgh", "ij"}, wrapText("abcdefghij", 4))
-	assert.Equal(t, []string{"x", "abcd", "efgh"}, wrapText("x abcdefgh", 4))
-}
-
 func TestEnvironmentAndRimpe(t *testing.T) {
 	assert.Equal(t, "PRODUCCIÓN", environmentName(sri.EnvironmentProduction))
 	assert.Equal(t, "PRUEBAS", environmentName(sri.EnvironmentTest))
 	assert.Equal(t, "PRUEBAS", environmentName(0), "a malformed code never claims production")
 	assert.Equal(t, "", rimpeLegend(sri.RimpeNone))
-	assert.Equal(t, "CONTRIBUYENTE RÉGIMEN RIMPE", rimpeLegend(sri.RimpePopularBusiness))
+	assert.Equal(t, "CONTRIBUYENTE NEGOCIO POPULAR - RÉGIMEN RIMPE", rimpeLegend(sri.RimpePopularBusiness))
 }
 
 // The totals block prints each amount next to its label, in order.
@@ -312,7 +306,7 @@ func TestInvoiceTotalsOrder(t *testing.T) {
 	texts := render1(t, renderers["invoice"].render, testdata(t, "authorized", "invoice_01.xml"))
 	i := slices.Index(texts, "Subtotal 15 %")
 	require.GreaterOrEqual(t, i, 0)
-	assert.Equal(t, []string{"Subtotal 15 %", "Subtotal 0 %", "Subtotal sin impuestos", "Descuento", "IVA 15 %", "VALOR TOTAL", "100.00", "18.00", "118.00", "2.00", "15.00", "133.00"}, texts[i:i+12])
+	assert.Equal(t, []string{"Subtotal 15 %", "Subtotal 0 %", "Subtotal sin impuestos", "Total descuento", "IVA 15 %", "VALOR TOTAL", "100.00", "18.00", "118.00", "2.00", "15.00", "133.00"}, texts[i:i+12])
 }
 
 // authorizedGolden wraps a bare golden receipt in an authorization envelope.
@@ -328,7 +322,7 @@ func TestInvoicePrintsTheTipBeforeTheTotal(t *testing.T) {
 	texts := render1(t, renderers["invoice"].render, authorizedGolden(t, "invoice_01_tip.golden.xml", "1811202601179000000200110010010000000221234567811"))
 	i := slices.Index(texts, "Subtotal 15 %")
 	require.GreaterOrEqual(t, i, 0)
-	assert.Equal(t, []string{"Subtotal 15 %", "Subtotal 0 %", "Subtotal sin impuestos", "Descuento", "IVA 15 %", "Propina", "VALOR TOTAL",
+	assert.Equal(t, []string{"Subtotal 15 %", "Subtotal 0 %", "Subtotal sin impuestos", "Total descuento", "IVA 15 %", "Propina", "VALOR TOTAL",
 		"100.00", "18.00", "118.00", "2.00", "15.00", "5.00", "138.00"}, texts[i:i+14])
 	assert.NotContains(t, render1(t, renderers["invoice"].render, testdata(t, "authorized", "invoice_01.xml")), "Propina")
 }
@@ -343,39 +337,40 @@ func labels(rows [][2]string) []string {
 
 func TestTotalsRows(t *testing.T) {
 	d := decimal.RequireFromString
+	rows := func(t sri.Totals) [][2]string { return totalsRows(t, nil) }
 	t.Run("the nine rates in the fixed order", func(t *testing.T) {
 		var vat []sri.VATTotal
 		for _, c := range []sri.VATCode{sri.VAT13, sri.VATDifferentiated, sri.VAT0, sri.VAT12, sri.VAT14, sri.VATExempt, sri.VAT15, sri.VAT5, sri.VATNotSubject} {
 			vat = append(vat, sri.VATTotal{Code: c, Base: d("10.00"), Amount: d("1.00")})
 		}
-		got := labels(totalsRows(sri.Totals{VAT: vat, Subtotal: d("90.00"), Discount: d("0.00"), Total: d("99.00")}))
+		got := labels(rows(sri.Totals{VAT: vat, Subtotal: d("90.00"), Discount: d("0.00"), Total: d("99.00")}))
 		assert.Equal(t, []string{
 			"Subtotal 15 %=10.00", "Subtotal 14 %=10.00", "Subtotal 13 %=10.00", "Subtotal 12 %=10.00", "Subtotal 5 %=10.00",
 			"Subtotal 0 %=10.00", "Subtotal no objeto de IVA=10.00", "Subtotal exento de IVA=10.00", "Subtotal tarifa especial=10.00",
-			"Subtotal sin impuestos=90.00", "Descuento=0.00",
+			"Subtotal sin impuestos=90.00", "Total descuento=0.00",
 			"IVA 15 %=1.00", "IVA 14 %=1.00", "IVA 13 %=1.00", "IVA 12 %=1.00", "IVA 5 %=1.00", "IVA tarifa especial=1.00",
 			"VALOR TOTAL=99.00"}, got)
 	})
-	t.Run("ICE and IRBPNR between the discount and the VAT", func(t *testing.T) {
-		got := labels(totalsRows(sri.Totals{
+	t.Run("ICE before the VAT and IRBPNR after it", func(t *testing.T) {
+		got := labels(rows(sri.Totals{
 			VAT:      []sri.VATTotal{{Code: sri.VAT15, Base: d("11.00"), Amount: d("1.65")}},
 			Subtotal: d("10.00"), Discount: d("0.00"), Total: d("12.67"),
 			OtherTaxes: []sri.TaxTotal{{Kind: sri.TaxICE, Code: "3051", Base: d("10.00"), Amount: d("1.00")}, {Kind: sri.TaxIRBPNR, Code: "5001", Base: d("1.00"), Amount: d("0.02")}}}))
-		assert.Equal(t, []string{"Subtotal 15 %=11.00", "Subtotal sin impuestos=10.00", "Descuento=0.00", "ICE=1.00", "IRBPNR=0.02", "IVA 15 %=1.65", "VALOR TOTAL=12.67"}, got)
+		assert.Equal(t, []string{"Subtotal 15 %=10.00", "Subtotal sin impuestos=10.00", "Total descuento=0.00", "ICE=1.00", "IVA 15 %=1.65", "IRBPNR=0.02", "VALOR TOTAL=12.67"}, got)
 	})
 	t.Run("the tip sits between the last IVA and the total, only when not zero", func(t *testing.T) {
 		vat := []sri.VATTotal{{Code: sri.VAT15, Base: d("10.00"), Amount: d("1.50")}}
-		got := labels(totalsRows(sri.Totals{VAT: vat, Subtotal: d("10.00"), Discount: d("0.00"), Tip: d("1.00"), Total: d("12.50")}))
-		assert.Equal(t, []string{"Subtotal 15 %=10.00", "Subtotal sin impuestos=10.00", "Descuento=0.00", "IVA 15 %=1.50", "Propina=1.00", "VALOR TOTAL=12.50"}, got)
-		got = labels(totalsRows(sri.Totals{VAT: vat, Subtotal: d("10.00"), Discount: d("0.00"), Total: d("11.50")}))
+		got := labels(rows(sri.Totals{VAT: vat, Subtotal: d("10.00"), Discount: d("0.00"), Tip: d("1.00"), Total: d("12.50")}))
+		assert.Equal(t, []string{"Subtotal 15 %=10.00", "Subtotal sin impuestos=10.00", "Total descuento=0.00", "IVA 15 %=1.50", "Propina=1.00", "VALOR TOTAL=12.50"}, got)
+		got = labels(rows(sri.Totals{VAT: vat, Subtotal: d("10.00"), Discount: d("0.00"), Total: d("11.50")}))
 		assert.NotContains(t, got, "Propina=0.00")
 	})
 	t.Run("only 0 % has no VAT row and no 15 % subtotal", func(t *testing.T) {
-		got := labels(totalsRows(sri.Totals{VAT: []sri.VATTotal{{Code: sri.VAT0, Base: d("5.00"), Amount: d("0.00")}}, Subtotal: d("5.00"), Discount: d("0.00"), Total: d("5.00")}))
-		assert.Equal(t, []string{"Subtotal 0 %=5.00", "Subtotal sin impuestos=5.00", "Descuento=0.00", "VALOR TOTAL=5.00"}, got)
+		got := labels(rows(sri.Totals{VAT: []sri.VATTotal{{Code: sri.VAT0, Base: d("5.00"), Amount: d("0.00")}}, Subtotal: d("5.00"), Discount: d("0.00"), Total: d("5.00")}))
+		assert.Equal(t, []string{"Subtotal 0 %=5.00", "Subtotal sin impuestos=5.00", "Total descuento=0.00", "VALOR TOTAL=5.00"}, got)
 	})
 	t.Run("the printed amounts are used as they are", func(t *testing.T) {
-		got := labels(totalsRows(sri.Totals{VAT: []sri.VATTotal{{Code: sri.VAT15, Base: d("100.03"), Amount: d("15.04")}}, Subtotal: d("100.07"), Total: d("115.11")}))
+		got := labels(rows(sri.Totals{VAT: []sri.VATTotal{{Code: sri.VAT15, Base: d("100.03"), Amount: d("15.04")}}, Subtotal: d("100.07"), Total: d("115.11")}))
 		assert.Contains(t, got, "IVA 15 %=15.04")
 		assert.Contains(t, got, "Subtotal sin impuestos=100.07")
 	})
@@ -388,8 +383,8 @@ func TestInvoiceWithOtherTaxesRenders(t *testing.T) {
 	require.NoError(t, err)
 	texts := render1(t, renderers["invoice"].render, x)
 	// The labels come first, then their amounts, in the same order.
-	want := []string{"Subtotal 15 %", "Subtotal sin impuestos", "Descuento", "ICE", "IRBPNR", "IVA 15 %", "VALOR TOTAL",
-		"11.00", "10.00", "0.00", "1.00", "0.02", "1.65", "12.67"}
+	want := []string{"Subtotal 15 %", "Subtotal sin impuestos", "Total descuento", "ICE", "IVA 15 %", "IRBPNR", "VALOR TOTAL",
+		"10.00", "10.00", "0.00", "1.00", "1.65", "0.02", "12.67"}
 	i := slices.Index(texts, "Subtotal 15 %")
 	require.GreaterOrEqual(t, i, 0)
 	require.LessOrEqual(t, i+len(want), len(texts))
@@ -409,4 +404,30 @@ func TestMissingAuthorizationDateIsRefused(t *testing.T) {
 			assert.Zero(t, out.Len(), "nothing is written")
 		})
 	}
+}
+
+// The nine column titles of the withholding table are printed whole, in order,
+// and each line of a title fits its column (it no longer touches the borders).
+func TestWithholdingColumnTitlesFitTheirColumns(t *testing.T) {
+	texts := render1(t, renderers["withholding"].render, testdata(t, "authorized", "withholding_07.xml"))
+	start := debitIndexOf(texts, "Comprobante")
+	end := debitIndexOf(texts, "FACTURA") // first body cell
+	require.True(t, start >= 0 && end > start)
+	head := texts[start:end]
+	assert.Equal(t, "Comprobante Número Fecha Emisión Ejercicio Fiscal Base Imponible Impuesto Código Porcentaje Valor Retenido", strings.Join(head, " "))
+	m := newMetrics()
+	var want []string
+	for _, c := range withholdingColumns {
+		for _, l := range m.wrap(c.title, colWidth(c.size, tableMargin, tableMargin), fontstyle.Bold, 7) {
+			assert.LessOrEqual(t, m.width(l, fontstyle.Bold, 7), colWidth(c.size, tableMargin, tableMargin), "the title %q fits its column", l)
+			want = append(want, l)
+		}
+	}
+	assert.Equal(t, want, head, "each title is cut by the width of its own column")
+	assert.Len(t, withholdingColumns, 9)
+	total := 0
+	for _, c := range withholdingColumns {
+		total += c.size
+	}
+	assert.Equal(t, 12, total)
 }

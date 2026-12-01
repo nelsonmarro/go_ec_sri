@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -23,12 +24,14 @@ import (
 // the signature.
 
 // readInvoice is what ParseInvoice reads; the root element is checked apart so
-// a wrong document gets a clear error. Unknown elements are ignored.
+// a wrong document gets a clear error. Unknown elements are not an error: they
+// are listed in Unmodeled.
 type readInvoice struct {
 	XMLName        xml.Name
 	InfoTributaria *xmlInfoTributaria `xml:"infoTributaria"`
 	InfoFactura    *xmlInvoiceInfo    `xml:"infoFactura"`
 	Detalles       []xmlInvoiceLine   `xml:"detalles>detalle"`
+	Reembolsos     []xmlReimbursement `xml:"reembolsos>reembolsoDetalle"`
 	InfoAdicional  *xmlInfoAdicional  `xml:"infoAdicional"`
 }
 
@@ -48,6 +51,16 @@ type ParsedInvoice struct {
 	Totals Totals
 	// Authorization is nil for a bare receipt.
 	Authorization *AuthorizationInfo
+	// Unmodeled lists, in document order and without repeats, what the receipt
+	// carries and the library does not model: the path of every element outside
+	// the reader's known set (the local names of the elements below the root
+	// joined with "/", the root itself omitted; only the outermost element of a
+	// subtree), then, after the paths, notes (always with the "note:" prefix)
+	// for what is read but would not be issued again as it was. It is nil for
+	// every receipt the library issues. When it is not empty, issuing the parsed
+	// value again does not reproduce the receipt. The paths and the notes are
+	// described in unmodeled.go.
+	Unmodeled []string
 }
 
 // ParseInvoice reads an invoice (factura 01, versions 1.0.0 and 1.1.0) from
@@ -62,14 +75,36 @@ type ParsedInvoice struct {
 //   - calendar dates come back at midnight in Ecuador's time;
 //   - the buyer's email and phone are not in the XML (they stay in
 //     Additional when the issuer wrote them there);
-//   - the schema has one RIMPE legend for both regimes, so it reads as
-//     RimpeEntrepreneur (an older negocio popular legend reads as
-//     RimpePopularBusiness);
+//   - the two RIMPE legends of annex 22 read as their regime; any other
+//     non-empty legend reads as RimpeEntrepreneur;
 //   - a payment term in months counts 30 days per month;
 //   - amounts keep the scale written in the XML (2.000000 equals 2).
 //
+// Invoice.Export is set when the XML has comercioExterior (a charge that is
+// not printed reads as zero) and Totals.ExportCharges is their sum;
+// Invoice.DeliveryGuideNumber is the printed guiaRemision. The vouchers of the
+// reembolsos block are read into Invoice.Reimbursements (the number is
+// rebuilt as 001-002-000000045). The four reimbursement totals are not kept:
+// they are derived from the vouchers and checked against them (a printed one
+// that is not their sum is an error); compensacionesReembolso is not
+// modelled: it reads and is listed in Unmodeled.
+//
+// ParsedInvoice.Unmodeled lists the elements of the XSD the library does not
+// model (subsidy, compensations, rise, maquinaFiscal, tipoNegociable,
+// otrosRubrosTerceros, retenciones, ...) by path, an empty reembolsos block,
+// and, as "note:export-elements-without-comercioExterior", export elements
+// printed without comercioExterior (they are dropped). The same applies to
+// the other five readers, which also add "note:printed-totals-differ" when the
+// printed totals are not what the parsed value computes (invoice, credit note,
+// debit note and purchase settlement) and "note:value-not-kept-on-reissue" for
+// a value that re-issuing prints differently (a moneda other than DOLAR, an
+// unknown RIMPE legend, a payment term in months, ...).
+//
 // Errors start with a Spanish sentence; the XML decoder's own detail, in
 // English, may follow in parentheses.
+//
+// Reproducible reports whether issuing the parsed value again reproduces what
+// was read: Unmodeled is empty and the value passes Validate.
 func ParseInvoice(data []byte) (*ParsedInvoice, error) {
 	p, err := parseInvoice(data)
 	if err != nil {
@@ -122,13 +157,24 @@ func parseInvoice(data []byte) (*ParsedInvoice, error) {
 		}
 	}
 	totals.Tip = inv.Tip
+	inv.DeliveryGuideNumber = trim(fi.GuiaRemision)
+	if trim(fi.ComercioExterior) != "" {
+		if inv.Export, err = readExport(fi); err != nil {
+			return nil, err
+		}
+		totals.ExportCharges = inv.Totals().ExportCharges
+	}
+	if inv.Reimbursements, err = readReimbursements(doc.Reembolsos,
+		fi.CodDocReembolso, fi.TotalComprobantesReembolso, fi.TotalBaseImponibleReembolso, fi.TotalImpuestoReembolso); err != nil {
+		return nil, err
+	}
 	inv.Issuer.EstablishmentAddress = trim(fi.DirEstablecimiento)
 	inv.Issuer.SpecialTaxpayerNumber = trim(fi.ContribuyenteEspecial)
 	inv.Issuer.KeepsAccounting = trim(fi.ObligadoContabilidad) == "SI"
 	inv.Buyer = Party{IDType: IDType(trim(fi.TipoIdentificacionComprador)), ID: trim(fi.IdentificacionComprador),
 		Name: trim(fi.RazonSocialComprador), Address: trim(fi.DireccionComprador)}
 	for _, d := range doc.Detalles {
-		l, lt, err := readLine(d.CodigoPrincipal, d.CodigoAuxiliar, d.Descripcion, d.Cantidad, d.PrecioUnitario, d.Descuento, d.PrecioTotalSinImpuesto, d.Impuestos)
+		l, lt, err := readLine(d.CodigoPrincipal, d.CodigoAuxiliar, d.Descripcion, d.UnidadMedida, d.Cantidad, d.PrecioUnitario, d.Descuento, d.PrecioTotalSinImpuesto, d.Detalles, d.Impuestos)
 		if err != nil {
 			return nil, err
 		}
@@ -146,14 +192,42 @@ func parseInvoice(data []byte) (*ParsedInvoice, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &ParsedInvoice{Invoice: inv, Totals: totals, Authorization: info}, nil
+	var notes []string
+	if exportElementsWithoutBlock(fi) {
+		notes = append(notes, UnmodeledNoteExportWithoutComercioExterior)
+	}
+	if totalsDiffer(totals, inv.Totals(), vatMerged(taxes, totals), totalsScope{discount: true, vat: true, lineVAT: true, total: true}) {
+		notes = append(notes, UnmodeledNoteTotalsDiffer)
+	}
+	if trim(fi.Moneda) != currency || tributariaNotKept(doc.InfoTributaria) || notYesNo(fi.ObligadoContabilidad) ||
+		(trim(fi.ComercioExterior) != "" && trim(fi.ComercioExterior) != exportKind) || paymentsNotKept(fi.Pagos, inv.Payments) ||
+		vatTarifaNotKept(taxes, lineTaxes(doc.Detalles, func(d xmlInvoiceLine) []xmlLineTax { return d.Impuestos })...) || emptyItemCode(inv.Lines) {
+		notes = append(notes, UnmodeledNoteValueNotKept)
+	}
+	return &ParsedInvoice{Invoice: inv, Totals: totals, Authorization: info,
+		Unmodeled: unmodeledElements(env, knownInvoice, notes...)}, nil
 }
 
 // ParseCreditNote reads a credit note (nota de crédito 04, versions 1.0.0 and
 // 1.1.0) that modifies an invoice. The same rules as ParseInvoice apply (all
-// VAT codes, ICE and IRBPNR as printed); the
-// credit note prints no total discount, so Totals.Discount is the sum of the
-// printed line discounts.
+// VAT codes, ICE and IRBPNR as printed); the credit note prints no total
+// discount, so Totals.Discount is the sum of the printed line discounts.
+//
+// A printed VAT that is one cent away from the computed one, over the same
+// base, is kept in CreditNote.ExactVAT so that CreditNoteXML(parsed.CreditNote)
+// prints that VAT total again. Only the total of each rate is kept: the VAT of
+// each line is spread again by the library, so the lines of a note written by
+// another system may carry the cent on a different line. If the printed VAT is
+// further away (or the base differs) ExactVAT stays empty: the document still
+// reads, Totals has the printed amounts and the re-issue prints the computed
+// VAT. Compare Totals with CreditNote.Totals() to see whether they differ.
+// Unmodeled says it too: "note:credit-note-printed-vat-not-kept" when a VAT
+// printed is not what the re-issue prints, and
+// "note:credit-note-line-vat-spread-differs" when the VAT printed on the lines
+// is not the spread the library makes.
+//
+// Reproducible reports whether issuing the parsed value again reproduces what
+// was read: Unmodeled is empty and the value passes Validate.
 func ParseCreditNote(data []byte) (*ParsedCreditNote, error) {
 	p, err := parseCreditNote(data)
 	if err != nil {
@@ -169,6 +243,16 @@ type ParsedCreditNote struct {
 	Totals Totals
 	// Authorization is nil for a bare receipt.
 	Authorization *AuthorizationInfo
+	// Unmodeled lists, in document order and without repeats, what the receipt
+	// carries and the library does not model: the path of every element outside
+	// the reader's known set (the local names of the elements below the root
+	// joined with "/", the root itself omitted; only the outermost element of a
+	// subtree), then, after the paths, notes (always with the "note:" prefix)
+	// for what is read but would not be issued again as it was. It is nil for
+	// every receipt the library issues. When it is not empty, issuing the parsed
+	// value again does not reproduce the receipt. The paths and the notes are
+	// described in unmodeled.go.
+	Unmodeled []string
 }
 
 func parseCreditNote(data []byte) (*ParsedCreditNote, error) {
@@ -219,7 +303,7 @@ func parseCreditNote(data []byte) (*ParsedCreditNote, error) {
 	cn.Buyer = Party{IDType: IDType(trim(ni.TipoIdentificacionComprador)), ID: trim(ni.IdentificacionComprador),
 		Name: trim(ni.RazonSocialComprador)}
 	for _, d := range doc.Detalles {
-		l, lt, err := readLine(d.CodigoInterno, d.CodigoAdicional, d.Descripcion, d.Cantidad, d.PrecioUnitario, d.Descuento, d.PrecioTotalSinImpuesto, d.Impuestos)
+		l, lt, err := readLine(d.CodigoInterno, d.CodigoAdicional, d.Descripcion, "", d.Cantidad, d.PrecioUnitario, d.Descuento, d.PrecioTotalSinImpuesto, d.Detalles, d.Impuestos)
 		if err != nil {
 			return nil, err
 		}
@@ -233,7 +317,46 @@ func parseCreditNote(data []byte) (*ParsedCreditNote, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &ParsedCreditNote{CreditNote: cn, Totals: totals, Authorization: info}, nil
+	cn.ExactVAT = printedExactVAT(cn.Totals(), totals)
+	var notes []string
+	if vat, spread := creditNoteDiffers(cn, totals); vat || spread {
+		if vat {
+			notes = append(notes, UnmodeledNoteCreditNoteVATNotKept)
+		}
+		if spread {
+			notes = append(notes, UnmodeledNoteCreditNoteLineVATSpread)
+		}
+	}
+	if totalsDiffer(totals, cn.Totals(), vatMerged(taxes, totals), totalsScope{}) {
+		notes = append(notes, UnmodeledNoteTotalsDiffer)
+	}
+	if trim(ni.Moneda) != currency || tributariaNotKept(doc.InfoTributaria) || notYesNo(ni.ObligadoContabilidad) ||
+		vatTarifaNotKept(taxes, lineTaxes(doc.Detalles, func(d xmlCreditNoteLine) []xmlLineTax { return d.Impuestos })...) || emptyItemCode(cn.Lines) {
+		notes = append(notes, UnmodeledNoteValueNotKept)
+	}
+	return &ParsedCreditNote{CreditNote: cn, Totals: totals, Authorization: info,
+		Unmodeled: unmodeledElements(env, knownCreditNote, notes...)}, nil
+}
+
+// printedExactVAT returns the ExactVAT that makes a re-issued credit note
+// print the VAT it was read with: for each printed VAT entry of a positive
+// rate whose base is positive and equals the computed one and whose amount is not the computed
+// one but at most one cent away from it (the same limit Validate enforces).
+// Anything else is left out: the re-issue then prints the computed VAT and the
+// printed amounts stay in ParsedCreditNote.Totals.
+func printedExactVAT(computed, printed Totals) []VATAmount {
+	var exact []VATAmount
+	for _, v := range printed.VAT {
+		rate, known := v.Code.Rate()
+		if !known || !rate.IsPositive() || !v.Base.IsPositive() || !computed.VATBase(v.Code).Equal(v.Base) {
+			continue
+		}
+		diff := v.Amount.Sub(computed.VATOf(v.Code)).Abs()
+		if diff.IsPositive() && !diff.GreaterThan(oneCent) {
+			exact = append(exact, VATAmount{Code: v.Code, Amount: v.Amount})
+		}
+	}
+	return exact
 }
 
 // tributaria is what infoTributaria gives: the header (without the issue
@@ -278,9 +401,33 @@ func readTributaria(it *xmlInfoTributaria, doc DocType, wrongType string) (tribu
 	}, nil
 }
 
-// readRimpe maps the RIMPE legend: the current one is the same for both
-// regimes and reads as RimpeEntrepreneur; the older negocio popular legend
-// reads as RimpePopularBusiness.
+// readExport reads the foreign-trade elements of infoFactura; a charge that is
+// not printed reads as zero (the schema makes each optional).
+func readExport(fi *xmlInvoiceInfo) (*Export, error) {
+	e := &Export{
+		Incoterm: trim(fi.IncoTermFactura), TotalIncoterm: trim(fi.IncoTermTotalSinImpuestos),
+		IncotermPlace: trim(fi.LugarIncoTerm), LoadingPort: trim(fi.PuertoEmbarque), DestinationPort: trim(fi.PuertoDestino),
+		OriginCountry: trim(fi.PaisOrigen), DestinationCountry: trim(fi.PaisDestino), AcquisitionCountry: trim(fi.PaisAdquisicion),
+	}
+	for _, c := range []struct {
+		text string
+		dst  *decimal.Decimal
+	}{{fi.FleteInternacional, &e.Freight}, {fi.SeguroInternacional, &e.Insurance}, {fi.GastosAduaneros, &e.Customs}, {fi.GastosTransporteOtros, &e.OtherTransport}} {
+		if trim(c.text) == "" {
+			continue
+		}
+		d, err := readAmount(c.text)
+		if err != nil {
+			return nil, err
+		}
+		*c.dst = d
+	}
+	return e, nil
+}
+
+// readRimpe maps the RIMPE legend: the negocio popular legend of annex 22
+// (or any text containing NEGOCIO POPULAR) reads as RimpePopularBusiness and
+// any other non-empty legend as RimpeEntrepreneur.
 func readRimpe(legend string) RimpeRegime {
 	switch l := strings.ToUpper(trim(legend)); {
 	case l == "":
@@ -296,8 +443,13 @@ func readRimpe(legend string) RimpeRegime {
 // and taxes. It has exactly one VAT (any code of table 17; a tarifa, when
 // written, must agree with the code, except for code 8, which takes any
 // number) and may have ICE and IRBPNR, which are read as printed.
-func readLine(code, aux, description, qty, price, discount, subtotal string, taxes []xmlLineTax) (Line, LineTotals, error) {
-	l := Line{Code: trim(code), AuxCode: trim(aux), Description: trim(description)}
+func readLine(code, aux, description, unit, qty, price, discount, subtotal string, details *xmlDetallesAdicionales, taxes []xmlLineTax) (Line, LineTotals, error) {
+	l := Line{Code: trim(code), AuxCode: trim(aux), Description: trim(description), Unit: trim(unit)}
+	if details != nil {
+		for _, d := range details.Det {
+			l.Details = append(l.Details, AdditionalField{Name: trim(d.Nombre), Value: trim(d.Valor)})
+		}
+	}
 	var lt LineTotals
 	var err error
 	for _, f := range []struct {
@@ -349,19 +501,19 @@ func readLine(code, aux, description, qty, price, discount, subtotal string, tax
 }
 
 // readLineTax reads the ICE or IRBPNR of a line exactly as printed.
-func readLineTax(kind TaxKind, t xmlLineTax) (LineTax, error) {
-	out := LineTax{Kind: kind, Code: trim(t.CodigoPorcentaje)}
+func readLineTax(kind TaxKind, t xmlLineTax) (Tax, error) {
+	out := Tax{Kind: kind, Code: trim(t.CodigoPorcentaje)}
 	var err error
 	if trim(t.Tarifa) != "" {
 		if out.Rate, err = readAmount(t.Tarifa); err != nil {
-			return LineTax{}, err
+			return Tax{}, err
 		}
 	}
 	if out.Base, err = readAmount(t.BaseImponible); err != nil {
-		return LineTax{}, err
+		return Tax{}, err
 	}
 	if out.Amount, err = readAmount(t.Valor); err != nil {
-		return LineTax{}, err
+		return Tax{}, err
 	}
 	return out, nil
 }
@@ -439,14 +591,20 @@ func readPayment(p xmlInvoicePayment) (Payment, error) {
 	if err != nil || !term.IsInteger() || term.IsNegative() {
 		return Payment{}, fmt.Errorf("el plazo no es válido: %q", trim(p.Plazo))
 	}
+	days := term
 	switch unit := strings.ToLower(trim(p.UnidadTiempo)); unit {
 	case "", termUnitDays, "días":
-		pay.TermDays = int(term.IntPart())
 	case "meses":
-		pay.TermDays = int(term.IntPart()) * 30
+		days = term.Mul(decimal.NewFromInt(30))
 	default:
 		return Payment{}, fmt.Errorf("la unidad del plazo no es válida: %q", trim(p.UnidadTiempo))
 	}
+	// The schema takes up to 14 digits of days; the limit also keeps the
+	// number inside an int on 32-bit platforms.
+	if days.GreaterThan(decimal.NewFromInt(min(maxTermDays, math.MaxInt))) {
+		return Payment{}, fmt.Errorf("el plazo no es válido: %q", trim(p.Plazo))
+	}
+	pay.TermDays = int(days.IntPart())
 	return pay, nil
 }
 
@@ -484,6 +642,10 @@ func trim(s string) string { return strings.TrimSpace(s) }
 type envelope struct {
 	found        bool
 	number, date string
+	// body is the receipt without its envelope and convert tells whether it is
+	// in a single-byte charset (to read it again, for Unmodeled).
+	body    []byte
+	convert bool
 }
 
 // info returns the authorization of an enveloped receipt (nil for a bare
@@ -536,11 +698,11 @@ func decodeReceipt(data []byte, doc any) (envelope, error) {
 		return envelope{}, malformed(err)
 	}
 	if env.found {
-		err = newDecoder([]byte(receipt), false).Decode(doc)
+		env.body, env.convert = []byte(receipt), false
 	} else {
-		err = newDecoder(data, convert).Decode(doc)
+		env.body, env.convert = data, convert
 	}
-	if err != nil {
+	if err = newDecoder(env.body, env.convert).Decode(doc); err != nil {
 		return envelope{}, malformed(err)
 	}
 	return env, nil
@@ -669,4 +831,92 @@ func singleByteReader(in io.Reader, high *[32]rune) (io.Reader, error) {
 		out = utf8.AppendRune(out, r)
 	}
 	return bytes.NewReader(out), nil
+}
+
+// readReimbursements reads the vouchers of the reembolsos block and checks
+// what the document printed about them against them: codDocReembolso must be
+// 41 and the three totals the sums of the vouchers (a total that is not
+// printed is not an error: it is derived when the document is issued). The
+// totals printed without vouchers and a tax other than VAT, ICE or IRBPNR are
+// errors, so that nothing the document says is dropped silently. A voucher
+// with compensations (not modelled) reads and is listed in Unmodeled.
+func readReimbursements(xs []xmlReimbursement, code, total, base, tax string) ([]Reimbursement, error) {
+	printed := trim(code) != "" || trim(total) != "" || trim(base) != "" || trim(tax) != ""
+	if len(xs) == 0 {
+		if printed {
+			return nil, errors.New("el documento imprime totales de reembolso pero no trae comprobantes")
+		}
+		return nil, nil
+	}
+	out := make([]Reimbursement, 0, len(xs))
+	for _, x := range xs {
+		r, err := readReimbursement(x)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	if c := trim(code); c != "" && c != reimbursementDocCode {
+		return nil, fmt.Errorf("el codDocReembolso del documento debe ser %s, no %q", reimbursementDocCode, c)
+	}
+	b, t := ReimbursementTotals(out)
+	for _, c := range []struct {
+		name, printed string
+		sum           decimal.Decimal
+	}{{"totalComprobantesReembolso", total, b.Add(t)}, {"totalBaseImponibleReembolso", base, b}, {"totalImpuestoReembolso", tax, t}} {
+		if trim(c.printed) == "" {
+			continue
+		}
+		d, err := readAmount(c.printed)
+		if err != nil {
+			return nil, err
+		}
+		if !d.Equal(c.sum) {
+			return nil, fmt.Errorf("%s impreso %s no es la suma de los comprobantes (%s)", c.name, trim(c.printed), c.sum.StringFixed(2))
+		}
+	}
+	return out, nil
+}
+
+// readReimbursement reads one reembolsoDetalle. The VAT must print the rate
+// of its code (the library prints it from the code); the ICE and IRBPNR keep
+// the rate as printed.
+func readReimbursement(x xmlReimbursement) (Reimbursement, error) {
+	r := Reimbursement{
+		SupplierIDType: IDType(trim(x.TipoIdentificacion)), SupplierID: trim(x.Identificacion),
+		SupplierKind: SupplierKind(trim(x.TipoProveedor)), Country: trim(x.CodPais),
+		DocType: DocType(trim(x.CodDoc)), Number: trim(x.Estab) + "-" + trim(x.PtoEmi) + "-" + trim(x.Secuencial),
+		Authorization: trim(x.Autorizacion),
+	}
+	var err error
+	if r.IssueDate, err = readDate(x.FechaEmision); err != nil {
+		return Reimbursement{}, err
+	}
+	for _, it := range x.Impuestos {
+		kind, ok := classifyTax(it.Codigo, it.CodigoPorcentaje)
+		if !ok {
+			return Reimbursement{}, otherTax("un comprobante de reembolso", it.Codigo, it.CodigoPorcentaje)
+		}
+		t := Tax{Kind: kind, Code: trim(it.CodigoPorcentaje)}
+		if kind == TaxVAT {
+			if tarifa := trim(it.Tarifa); tarifa != "" {
+				rate, _ := VATCode(t.Code).Rate()
+				if d, err := decimal.NewFromString(tarifa); err != nil || !d.Equal(rate) {
+					return Reimbursement{}, fmt.Errorf("la tarifa de IVA de un comprobante de reembolso no es la de su código: %q", tarifa)
+				}
+			}
+		} else if trim(it.Tarifa) != "" {
+			if t.Rate, err = readAmount(it.Tarifa); err != nil {
+				return Reimbursement{}, err
+			}
+		}
+		if t.Base, err = readAmount(it.Base); err != nil {
+			return Reimbursement{}, err
+		}
+		if t.Amount, err = readAmount(it.Impuesto); err != nil {
+			return Reimbursement{}, err
+		}
+		r.Taxes = append(r.Taxes, t)
+	}
+	return r, nil
 }

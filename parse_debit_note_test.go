@@ -46,9 +46,10 @@ func singleCodeDebitNote() DebitNote {
 	n.Header.AccessKey = ""
 	n.Issuer.SpecialTaxpayerNumber = "5368"
 	n.Reasons = []DebitReason{
-		{Reason: "Intereses por mora", Amount: dec("10.00"), VAT: VAT15},
-		{Reason: "Gastos de cobranza", Amount: dec("5.00"), VAT: VAT15},
+		{Reason: "Intereses por mora", Amount: dec("10.00")},
+		{Reason: "Gastos de cobranza", Amount: dec("5.00")},
 	}
+	n.VAT = []VATBase{{Code: VAT15, Base: dec("15.00")}}
 	n.Payments = []Payment{{Method: "20", Amount: dec("17.25"), TermDays: 30}}
 	n.Additional = []AdditionalField{{Name: "Correo", Value: "cliente@ejemplo.com"}}
 	return n
@@ -76,8 +77,10 @@ func TestParseDebitNoteRoundTrip(t *testing.T) {
 	for i, r := range want.Reasons {
 		assert.Equal(t, r.Reason, got.Reasons[i].Reason)
 		assert.True(t, r.Amount.Equal(got.Reasons[i].Amount), "amount %d: %s", i, got.Reasons[i].Amount)
-		assert.Equal(t, VAT15, got.Reasons[i].VAT, "a single code is assigned to every reason")
 	}
+	require.Len(t, got.VAT, 1)
+	assert.Equal(t, VAT15, got.VAT[0].Code)
+	assert.True(t, dec("15.00").Equal(got.VAT[0].Base), got.VAT[0].Base)
 	require.Len(t, got.Payments, 1)
 	assert.Equal(t, want.Payments[0].Method, got.Payments[0].Method)
 	assert.True(t, want.Payments[0].Amount.Equal(got.Payments[0].Amount))
@@ -112,9 +115,11 @@ func TestParseDebitNoteGoldenTwoCodes(t *testing.T) {
 	assertDec(t, "10.00", p.DebitNote.Reasons[0].Amount)
 	assert.Equal(t, "Gastos de cobranza", p.DebitNote.Reasons[1].Reason)
 	assertDec(t, "5.00", p.DebitNote.Reasons[1].Amount)
-	for i, r := range p.DebitNote.Reasons {
-		assert.Empty(t, string(r.VAT), "reason %d: with two codes the VAT of a reason is unknown", i)
-	}
+	require.Len(t, p.DebitNote.VAT, 2)
+	assert.Equal(t, VAT0, p.DebitNote.VAT[0].Code)
+	assertDec(t, "5.00", p.DebitNote.VAT[0].Base)
+	assert.Equal(t, VAT15, p.DebitNote.VAT[1].Code)
+	assertDec(t, "10.00", p.DebitNote.VAT[1].Base)
 	assert.Equal(t, "001-001-000000007", p.DebitNote.ModifiedNumber)
 }
 
@@ -170,6 +175,101 @@ func TestParseDebitNoteErrors(t *testing.T) {
 			require.Error(t, err)
 			assert.Nil(t, p)
 			assert.True(t, strings.HasPrefix(err.Error(), tt.want), err.Error())
+		})
+	}
+}
+
+// The point of the VAT breakdown: a note read with several VAT codes is a
+// complete DebitNote, valid and re-issued to the same bytes.
+func TestParseDebitNoteTwoRatesRoundTripAndReissue(t *testing.T) {
+	want := goldenDebitNoteTwoRates()
+	golden := readGolden(t, "debit_note_05_two_rates.golden.xml")
+	p, err := ParseDebitNote(golden)
+	require.NoError(t, err)
+	got := p.DebitNote
+
+	assert.Equal(t, want.Header.Sequential, got.Header.Sequential)
+	assert.Equal(t, debitNoteKey, got.Header.AccessKey)
+	assert.Equal(t, want.Issuer, got.Issuer)
+	assert.Equal(t, want.Buyer, got.Buyer)
+	assert.Equal(t, want.ModifiedNumber, got.ModifiedNumber)
+	require.Len(t, got.Reasons, 2)
+	assert.Equal(t, "Interés por mora", got.Reasons[0].Reason)
+	assertDec(t, "50.00", got.Reasons[0].Amount)
+	assert.Equal(t, "Gastos de cobranza", got.Reasons[1].Reason)
+	assertDec(t, "20.00", got.Reasons[1].Amount)
+	require.Len(t, got.VAT, 2)
+	assert.Equal(t, VAT0, got.VAT[0].Code, "table order: code 0 first")
+	assertDec(t, "20.00", got.VAT[0].Base)
+	assert.Equal(t, VAT15, got.VAT[1].Code)
+	assertDec(t, "50.00", got.VAT[1].Base)
+	require.Len(t, got.Payments, 1)
+	assertDec(t, "77.50", got.Payments[0].Amount)
+	assertDec(t, "70.00", p.Totals.Subtotal)
+	assertDec(t, "7.50", p.Totals.IVA)
+	assertDec(t, "77.50", p.Totals.Total)
+
+	require.NoError(t, got.Validate())
+	again, err := DebitNoteXML(got)
+	require.NoError(t, err)
+	assert.Equal(t, string(golden), string(again.XML))
+}
+
+// The note of part one, read and re-issued, keeps its bytes too.
+func TestParseDebitNoteGoldenReissue(t *testing.T) {
+	golden := readGolden(t, "debit_note_05.golden.xml")
+	p, err := ParseDebitNote(golden)
+	require.NoError(t, err)
+	again, err := DebitNoteXML(p.DebitNote)
+	require.NoError(t, err)
+	assert.Equal(t, string(golden), string(again.XML))
+}
+
+// The note with ICE and IRBPNR read back field by field, valid, and re-issued
+// to the same bytes.
+func TestParseDebitNoteICERoundTripAndReissue(t *testing.T) {
+	for name, tc := range map[string]struct {
+		want   DebitNote
+		file   string
+		total  string
+		nTaxes int
+	}{
+		"ICE":        {goldenDebitNoteICE(), "debit_note_05_ice.golden.xml", "126.50", 1},
+		"ICE+IRBPNR": {goldenDebitNoteICEIRBPNR(), "", "126.70", 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var golden []byte
+			if tc.file != "" {
+				golden = readGolden(t, tc.file)
+			} else { // no golden file: the bytes the library itself writes
+				built, err := DebitNoteXML(tc.want)
+				require.NoError(t, err)
+				golden = built.XML
+			}
+			p, err := ParseDebitNote(golden)
+			require.NoError(t, err)
+			got := p.DebitNote
+			require.Len(t, got.OtherTaxes, tc.nTaxes)
+			for i, w := range tc.want.OtherTaxes {
+				assert.Equal(t, w.Kind, got.OtherTaxes[i].Kind)
+				assert.Equal(t, w.Code, got.OtherTaxes[i].Code)
+				assert.True(t, w.Rate.Equal(got.OtherTaxes[i].Rate), "rate %s", got.OtherTaxes[i].Rate)
+				assert.True(t, w.Base.Equal(got.OtherTaxes[i].Base))
+				assert.True(t, w.Amount.Equal(got.OtherTaxes[i].Amount))
+			}
+			require.Len(t, got.Reasons, 1)
+			assert.Equal(t, "Ajuste de precio", got.Reasons[0].Reason)
+			assertDec(t, "100.00", got.Reasons[0].Amount)
+			require.Len(t, got.VAT, 1)
+			assert.Equal(t, VAT15, got.VAT[0].Code)
+			assertDec(t, "110.00", got.VAT[0].Base)
+			assertDec(t, tc.total, got.Payments[0].Amount)
+			assertDec(t, tc.total, p.Totals.Total)
+			require.Len(t, p.Totals.OtherTaxes, tc.nTaxes)
+			require.NoError(t, got.Validate())
+			again, err := DebitNoteXML(got)
+			require.NoError(t, err)
+			assert.Equal(t, string(golden), string(again.XML))
 		})
 	}
 }

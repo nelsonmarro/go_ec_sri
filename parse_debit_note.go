@@ -21,6 +21,16 @@ type ParsedDebitNote struct {
 	Totals Totals
 	// Authorization is nil for a bare receipt.
 	Authorization *AuthorizationInfo
+	// Unmodeled lists, in document order and without repeats, what the receipt
+	// carries and the library does not model: the path of every element outside
+	// the reader's known set (the local names of the elements below the root
+	// joined with "/", the root itself omitted; only the outermost element of a
+	// subtree), then, after the paths, notes (always with the "note:" prefix)
+	// for what is read but would not be issued again as it was. It is nil for
+	// every receipt the library issues. When it is not empty, issuing the parsed
+	// value again does not reproduce the receipt. The paths and the notes are
+	// described in unmodeled.go.
+	Unmodeled []string
 }
 
 // ParseDebitNote reads a debit note (nota de débito 05, version 1.0.0) that
@@ -28,9 +38,17 @@ type ParsedDebitNote struct {
 // apply: every VAT code of table 17 is read, ICE and IRBPNR go to
 // Totals.OtherTaxes, and Totals holds the amounts as printed, not recomputed.
 //
-// A reason does not carry its VAT code in the XML. When the note prints a
-// single VAT code, every reason receives it; when it prints several,
-// DebitReason.VAT stays empty and the reliable amounts are the ones in Totals.
+// DebitNote.VAT holds the code and base of every VAT printed, in the order of
+// table 17, and DebitNote.OtherTaxes the ICE and IRBPNR as printed (with their
+// tarifa), so the note read can be validated and issued again. On re-issue the
+// VAT is computed again from those bases: a note whose printed VAT is a cent
+// away from base × rate does not re-issue as it was (Totals keeps what was
+// printed, and the payments no longer add up to the computed total); Unmodeled
+// then holds "note:debit-note-printed-vat-differs". Any tax code that is not a
+// VAT of table 17, an ICE or an IRBPNR is an error.
+//
+// Reproducible reports whether issuing the parsed value again reproduces what
+// was read: Unmodeled is empty and the value passes Validate.
 func ParseDebitNote(data []byte) (*ParsedDebitNote, error) {
 	p, err := parseDebitNote(data)
 	if err != nil {
@@ -93,20 +111,39 @@ func parseDebitNote(data []byte) (*ParsedDebitNote, error) {
 		}
 		n.Payments = append(n.Payments, pay)
 	}
-	var only VATCode
-	if len(totals.VAT) == 1 {
-		only = totals.VAT[0].Code
+	for _, t := range ni.Impuestos {
+		if kind, _ := classifyTax(t.Codigo, t.CodigoPorcentaje); kind == TaxICE || kind == TaxIRBPNR {
+			tax, err := readLineTax(kind, t) // keeps the printed tarifa
+			if err != nil {
+				return nil, err
+			}
+			n.OtherTaxes = append(n.OtherTaxes, tax)
+		}
+	}
+	for _, v := range totals.VAT {
+		n.VAT = append(n.VAT, VATBase{Code: v.Code, Base: v.Base})
 	}
 	for _, m := range doc.Motivos {
 		amount, err := readAmount(m.Valor)
 		if err != nil {
 			return nil, err
 		}
-		n.Reasons = append(n.Reasons, DebitReason{Reason: trim(m.Razon), Amount: amount, VAT: only})
+		n.Reasons = append(n.Reasons, DebitReason{Reason: trim(m.Razon), Amount: amount})
 	}
 	info, err := env.info(r)
 	if err != nil {
 		return nil, err
 	}
-	return &ParsedDebitNote{DebitNote: n, Totals: totals, Authorization: info}, nil
+	var notes []string
+	if debitNoteVATDiffers(n, totals) {
+		notes = append(notes, UnmodeledNoteDebitNoteVATDiffers)
+	}
+	if totalsDiffer(totals, n.Totals(), vatMerged(taxes, totals), totalsScope{}) {
+		notes = append(notes, UnmodeledNoteTotalsDiffer)
+	}
+	if tributariaNotKept(doc.InfoTributaria) || notYesNo(ni.ObligadoContabilidad) || paymentsNotKept(ni.Pagos, n.Payments) || vatTarifaNotKept(taxes) {
+		notes = append(notes, UnmodeledNoteValueNotKept)
+	}
+	return &ParsedDebitNote{DebitNote: n, Totals: totals, Authorization: info,
+		Unmodeled: unmodeledElements(env, knownDebitNote, notes...)}, nil
 }

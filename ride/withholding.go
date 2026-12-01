@@ -26,19 +26,20 @@ func Withholding(w io.Writer, authorizedXML []byte, opts Options) error {
 	if err := checkAuthorized(p.Authorization); err != nil {
 		return err
 	}
+	m := newMetrics()
 	logo, err := prepareLogo(opts.Logo)
 	if err != nil {
 		return err
 	}
 	wh := p.Withholding
-	head := issuerHeader(header{title: "COMPROBANTE DE RETENCIÓN", number: documentNumber(wh.Header), issuer: wh.Issuer,
+	head := issuerHeader(m, header{title: "COMPROBANTE DE RETENCIÓN", number: documentNumber(wh.Header), issuer: wh.Issuer,
 		key: wh.Header.AccessKey, auth: *p.Authorization, logo: logo})
 	period := wh.FiscalPeriod.Format("01/2006")
 	return render(w, "la retención",
 		head,
-		partyBlock(wh.Supplier, wh.Header.IssueDate, "Período Fiscal: "+period),
-		withholdingTable(withholdingRowValues(wh, period), money(withheldTotal(wh.Supports))),
-		additionalInfoRows(wh.Additional),
+		partyBlock(m, wh.Supplier, wh.Header.IssueDate, "Período Fiscal: "+period),
+		withholdingTable(m, withholdingRowValues(wh, period), money(withheldTotal(wh.Supports))),
+		additionalInfoRows(m, wh.Additional),
 	)
 }
 
@@ -46,25 +47,28 @@ var withholdingColumns = []struct {
 	title string
 	size  int
 }{
-	{"Comprobante", 1}, {"Número", 2}, {"Fecha Emisión", 1}, {"Ejercicio Fiscal", 1},
-	{"Base Imponible", 2}, {"Impuesto", 1}, {"Código", 1}, {"Porcentaje", 1}, {"Valor Retenido", 2},
+	{"Comprobante", 2}, {"Número", 2}, {"Fecha Emisión", 1}, {"Ejercicio Fiscal", 1},
+	{"Base Imponible", 1}, {"Impuesto", 1}, {"Código", 1}, {"Porcentaje", 1}, {"Valor Retenido", 2},
 }
 
 // withholdingTable draws the header, one row per withholding line of every support document and the total.
-func withholdingTable(values [][]string, total string) []core.Row {
-	header := row.New(8)
-	for _, h := range withholdingColumns {
-		header.Add(col.New(h.size).WithStyle(cellBorder).
-			Add(text.New(h.title, props.Text{Style: fontstyle.Bold, Size: 7, Align: align.Center, Top: 1})))
+func withholdingTable(m *metrics, values [][]string, total string) []core.Row {
+	cols := make([]tableCol, len(withholdingColumns))
+	titles := make([][]string, len(withholdingColumns))
+	for i, h := range withholdingColumns {
+		cols[i] = tableCol{span: h.size, align: align.Center, style: fontstyle.Bold}
+		titles[i] = []string{h.title}
 	}
-	rows := []core.Row{header}
+	rows := []core.Row{tableRow(m, cols, titles, 8)}
+	for i := range cols {
+		cols[i].style = fontstyle.Normal
+	}
 	for _, cells := range values {
-		line := row.New(7)
+		entries := make([][]string, len(cells))
 		for i, v := range cells {
-			line.Add(col.New(withholdingColumns[i].size).WithStyle(cellBorder).
-				Add(text.New(v, props.Text{Size: 7, Align: align.Center, Top: 1})))
+			entries[i] = []string{v}
 		}
-		rows = append(rows, line)
+		rows = append(rows, tableRow(m, cols, entries, 7))
 	}
 	return append(rows, row.New(8).Add(
 		col.New(10).Add(text.New("TOTAL RETENIDO", props.Text{Style: fontstyle.Bold, Size: 8, Align: align.Right, Top: 2, Right: 2})),
@@ -93,6 +97,8 @@ func taxName(t sri.WithholdingTax) string {
 		return "RENTA"
 	case sri.WithholdingIVA:
 		return "IVA"
+	case sri.WithholdingISD:
+		return "ISD"
 	}
 	return string(t)
 }

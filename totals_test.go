@@ -307,3 +307,111 @@ func TestCreditNoteExactVATTotals(t *testing.T) {
 		assertDec(t, "125.51", tot.Total)
 	})
 }
+
+// otherTaxesLines is the reference case of the spec: line A carries an ICE and
+// an IRBPNR, line B carries nothing.
+func otherTaxesLines() []Line {
+	a := line("10", "2.00", "0", VAT15)
+	a.OtherTaxes = []Tax{
+		{Kind: TaxICE, Code: "3054", Rate: dec("10"), Base: dec("20.00"), Amount: dec("2.00")},
+		{Kind: TaxIRBPNR, Code: "5001", Rate: dec("0.02"), Base: dec("10.00"), Amount: dec("0.20")},
+	}
+	return []Line{a, line("1", "10.00", "0", VAT15)}
+}
+
+func TestTotalsWithICEAndIRBPNR(t *testing.T) {
+	got := Invoice{Lines: otherTaxesLines()}.Totals()
+	assertDec(t, "30.00", got.Subtotal, "subtotal has no ICE")
+	assertDec(t, "32.00", got.VATBase(VAT15), "VAT base adds the ICE")
+	assertDec(t, "4.80", got.VATOf(VAT15))
+	assertDec(t, "4.80", got.IVA)
+	assertDec(t, "2.00", got.OtherTax(TaxICE))
+	assertDec(t, "0.20", got.OtherTax(TaxIRBPNR))
+	assertDec(t, "0", got.OtherTax(TaxVAT))
+	assertDec(t, "37.00", got.Total)
+	assertDec(t, "20.00", got.Lines[0].Subtotal)
+	assertDec(t, "22.00", got.Lines[0].VATBase)
+	assertDec(t, "3.30", got.Lines[0].IVA)
+	assertDec(t, "10.00", got.Lines[1].VATBase)
+	assertDec(t, "1.50", got.Lines[1].IVA)
+	require.Len(t, got.OtherTaxes, 2)
+	want := []TaxTotal{
+		{Kind: TaxICE, Code: "3054", Base: dec("20.00"), Amount: dec("2.00")},
+		{Kind: TaxIRBPNR, Code: "5001", Base: dec("10.00"), Amount: dec("0.20")},
+	}
+	for i, w := range want {
+		assert.Equal(t, w.Kind, got.OtherTaxes[i].Kind)
+		assert.Equal(t, w.Code, got.OtherTaxes[i].Code)
+		assertDec(t, w.Base.String(), got.OtherTaxes[i].Base, "base ", i)
+		assertDec(t, w.Amount.String(), got.OtherTaxes[i].Amount, "amount ", i)
+	}
+}
+
+func TestTotalsICERounding(t *testing.T) {
+	l := line("3", "0.33", "0", VAT15)
+	l.OtherTaxes = []Tax{{Kind: TaxICE, Code: "3054", Rate: dec("10"), Base: dec("0.99"), Amount: dec("0.10")}}
+	got := Invoice{Lines: []Line{l}}.Totals()
+	assertDec(t, "0.99", got.Subtotal)
+	assertDec(t, "1.09", got.VATBase(VAT15))
+	assertDec(t, "0.16", got.IVA)
+	assertDec(t, "0.16", got.Lines[0].IVA)
+	assertDec(t, "1.25", got.Total)
+}
+
+func TestTotalsIRBPNRStaysOutOfTheVATBase(t *testing.T) {
+	l := line("1", "100.00", "0", VAT15)
+	l.OtherTaxes = []Tax{{Kind: TaxIRBPNR, Code: "5001", Rate: dec("0.02"), Base: dec("10"), Amount: dec("0.20")}}
+	got := Invoice{Lines: []Line{l}}.Totals()
+	assertDec(t, "100.00", got.VATBase(VAT15))
+	assertDec(t, "15.00", got.IVA)
+	assertDec(t, "115.20", got.Total)
+}
+
+func TestTotalsOtherTaxesGroupAndOrder(t *testing.T) {
+	ice := func(code, amount string) Line {
+		l := line("1", "10.00", "0", VAT0)
+		l.OtherTaxes = []Tax{{Kind: TaxICE, Code: code, Rate: dec("10"), Base: dec("10.00"), Amount: dec(amount)}}
+		return l
+	}
+	irb := line("1", "10.00", "0", VAT0)
+	irb.OtherTaxes = []Tax{{Kind: TaxIRBPNR, Code: "5001", Rate: dec("0.02"), Base: dec("10"), Amount: dec("0.20")}}
+	got := Invoice{Lines: []Line{irb, ice("3054", "2.00"), ice("3054", "3.00"), ice("3011", "1.00"), ice("999", "0.50")}}.Totals()
+	var seen []string
+	for _, o := range got.OtherTaxes {
+		seen = append(seen, string(o.Kind)+" "+o.Code+" "+o.Base.String()+" "+o.Amount.String())
+	}
+	// ICE first, codes ascending as numbers (999 before 3011), then IRBPNR.
+	assert.Equal(t, []string{"3 999 10 0.5", "3 3011 10 1", "3 3054 20 5", "5 5001 10 0.2"}, seen)
+}
+
+func TestCreditNoteTotalsWithICE(t *testing.T) {
+	got := CreditNote{Lines: otherTaxesLines()}.Totals()
+	assertDec(t, "37.00", got.Total)
+	got = CreditNote{Lines: otherTaxesLines(), ExactVAT: []VATAmount{{VAT15, dec("4.81")}}}.Totals()
+	assertDec(t, "4.81", got.IVA)
+	assertDec(t, "37.01", got.Total)
+}
+
+// The charges of an export invoice are part of the total: the golden is
+// 1250.00 + 125.00 = 1375.00; with VAT and tip, 100.00 + 15.00 + 5.00 + 14.00.
+func TestInvoiceTotalsExportCharges(t *testing.T) {
+	g := goldenInvoiceExport().Totals()
+	assertDec(t, "1250.00", g.Subtotal, "subtotal")
+	assertDec(t, "125.00", g.ExportCharges, "charges")
+	assertDec(t, "1375.00", g.Total, "total")
+
+	inv := Invoice{
+		Lines: []Line{line("1", "100.00", "0", VAT15)}, Tip: dec("5.00"),
+		Export: &Export{Freight: dec("10.00"), Insurance: dec("2.50"), Customs: dec("1.25"), OtherTransport: dec("0.25")},
+	}
+	got := inv.Totals()
+	assertDec(t, "100.00", got.Subtotal, "subtotal")
+	assertDec(t, "15.00", got.IVA, "iva")
+	assertDec(t, "14.00", got.ExportCharges, "charges")
+	assertDec(t, "134.00", got.Total, "total")
+
+	inv.Export = nil
+	got = inv.Totals()
+	assertDec(t, "0", got.ExportCharges, "no export, no charges")
+	assertDec(t, "120.00", got.Total, "total without export")
+}

@@ -113,6 +113,7 @@ func authorizedSamples(t *testing.T) map[string]Authorization {
 	}
 	return map[string]Authorization{
 		"invoice_01.xml":                  authorizedInvoice(t),
+		"invoice_01_ice.xml":              sample("invoice_01_ice.golden.xml", iceKey, EnvironmentTest, time.Date(2026, 11, 18, 15, 30, 0, 0, time.UTC)),
 		"credit_note_04.xml":              sample("credit_note_04.golden.xml", "1911202604179000000200110010010000000081234567817", EnvironmentTest, time.Date(2026, 11, 19, 14, 5, 0, 0, time.UTC)),
 		"withholding_07.xml":              sample("withholding_07.golden.xml", "1611202607179000000200110010020000000151234567819", EnvironmentTest, time.Date(2026, 11, 16, 13, 0, 0, 0, time.UTC)),
 		"withholding_07_two_supports.xml": sample("withholding_07_two_supports.golden.xml", twoSupportsKey, EnvironmentTest, time.Date(2026, 11, 16, 13, 0, 0, 0, time.UTC)),

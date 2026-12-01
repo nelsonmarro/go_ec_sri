@@ -59,8 +59,9 @@ type Issuer struct {
 	Rimpe RimpeRegime
 }
 
-// Party is the buyer of an invoice or credit note, or the supplier of a
-// withholding (sujeto retenido).
+// Party is the buyer of an invoice, credit note or debit note, the supplier of
+// a purchase settlement or of a withholding (sujeto retenido), or the carrier
+// of a delivery guide.
 type Party struct {
 	IDType                          IDType
 	ID, Name, Address, Email, Phone string
@@ -85,15 +86,29 @@ type Header struct {
 	AccessKey string
 }
 
-// Line is one item of an invoice or credit note.
+// Line is one item of an invoice, credit note or purchase settlement.
 type Line struct {
 	Code, AuxCode, Description    string
 	Quantity, UnitPrice, Discount decimal.Decimal
-	// TaxRate is the VAT rate in percent: 0 or 15.
-	TaxRate int
+	// VAT is the SRI IVA rate code (table 17). The zero value is invalid on
+	// purpose: a line without a rate is never taxed at 0 % by omission.
+	VAT VATCode
+	// OtherTaxes are the ICE and IRBPNR read from a receipt of another system.
+	// Read-only: the parsers fill it and Validate rejects a line that has any.
+	OtherTaxes []LineTax
 }
 
-// Payment is one payment of an invoice or of a withholding's support document.
+// LineTax is a tax other than VAT read from a receipt of another system.
+type LineTax struct {
+	// Kind is TaxICE or TaxIRBPNR.
+	Kind TaxKind
+	// Code is the codigoPorcentaje as written.
+	Code               string
+	Rate, Base, Amount decimal.Decimal
+}
+
+// Payment is one payment of an invoice, debit note, purchase settlement or of
+// a withholding's support document.
 type Payment struct {
 	// Method is a code of the SRI payment-method catalog (PaymentMethods).
 	Method   string
@@ -108,11 +123,14 @@ type AdditionalField struct {
 
 // Invoice is a factura (01).
 type Invoice struct {
-	Header     Header
-	Issuer     Issuer
-	Buyer      Party
-	Lines      []Line
-	Payments   []Payment
+	Header   Header
+	Issuer   Issuer
+	Buyer    Party
+	Lines    []Line
+	Payments []Payment
+	// Tip is the propina: 0 to 10 % of the subtotal without taxes, at most 2
+	// decimals. It is part of the total the payments must add up to.
+	Tip        decimal.Decimal
 	Additional []AdditionalField
 }
 
@@ -127,7 +145,16 @@ type CreditNote struct {
 	ModifiedDate   time.Time
 	Reason         string
 	Lines          []Line
-	Additional     []AdditionalField
+	// ExactVAT replaces the computed VAT of a rate by an exact value, at most
+	// one cent away from base × rate. Empty: every rate is computed.
+	ExactVAT   []VATAmount
+	Additional []AdditionalField
+}
+
+// VATAmount fixes the VAT of one rate of a credit note.
+type VATAmount struct {
+	Code   VATCode
+	Amount decimal.Decimal
 }
 
 // WithholdingTax is the tax a withholding line withholds.
@@ -152,7 +179,8 @@ type WithholdingLine struct {
 // SupportDocument is the supplier's document the withholding is made on
 // (documento de sustento).
 type SupportDocument struct {
-	// DocType is DocInvoice (01) or DocSalesNote (02).
+	// DocType is DocInvoice (01), DocSalesNote (02), DocPurchaseSettlement (03)
+	// or DocForeignVoucher (15).
 	DocType DocType
 	// Number is the document number, 001-001-000000123.
 	Number string
@@ -163,20 +191,90 @@ type SupportDocument struct {
 	// digits), optional.
 	Authorization string
 	// SustentoCode is the ATS sustento code (tabla 5).
-	SustentoCode                      string
-	Subtotal0, Subtotal15, IVA, Total decimal.Decimal
-	Payments                          []Payment
+	SustentoCode string
+	// Taxes are the VAT bases and values of the document, one entry per VAT
+	// code, in the order they are printed. To issue, only TaxVAT is valid;
+	// ICE and IRBPNR entries only appear when a document is read.
+	Taxes    []SupportTax
+	Total    decimal.Decimal
+	Payments []Payment
+	// Lines are the withholdings made on this document; at least one.
+	Lines []WithholdingLine
+	// ForeignPayment describes a payment to a non-resident (pagoLocExt 02);
+	// nil is a local payment (pagoLocExt 01).
+	ForeignPayment *ForeignPayment
 }
 
-// Withholding is a comprobante de retención (07), version 2.0.0.
+// SupplierKind is tipoSujetoRetenido (catálogo ATS, tabla 14).
+type SupplierKind string
+
+const (
+	// SupplierNone prints no tipoSujetoRetenido.
+	SupplierNone SupplierKind = ""
+	// SupplierPerson is a natural person (persona natural).
+	SupplierPerson SupplierKind = "01"
+	// SupplierCompany is a company (sociedad).
+	SupplierCompany SupplierKind = "02"
+)
+
+// FiscalRegime is tipoRegi (catálogo ATS, tabla 19).
+type FiscalRegime string
+
+const (
+	// RegimeGeneral is the general regime.
+	RegimeGeneral FiscalRegime = "01"
+	// RegimeTaxHaven is a tax haven or lower-taxation jurisdiction.
+	RegimeTaxHaven FiscalRegime = "02"
+	// RegimePreferential is a preferential tax regime.
+	RegimePreferential FiscalRegime = "03"
+)
+
+// ForeignPayment describes a payment to a non-resident (pagoLocExt 02).
+type ForeignPayment struct {
+	Regime FiscalRegime
+	// Country is paisEfecPago: 3 or 4 digits (ATS tabla 25).
+	Country string
+	// DoubleTaxTreaty is aplicConvDobTrib.
+	DoubleTaxTreaty bool
+	// SubjectToWithholding is pagExtSujRetNorLeg; only with DoubleTaxTreaty false.
+	SubjectToWithholding bool
+	// PreferentialRegime is pagoRegFis.
+	PreferentialRegime bool
+}
+
+// SupportTax is one tax of a support document.
+type SupportTax struct {
+	Kind         TaxKind // TaxVAT to issue; ICE and IRBPNR only when read
+	Code         string  // a VATCode when Kind is TaxVAT
+	Base, Amount decimal.Decimal
+}
+
+// Subtotal is the sum of the VAT bases (Kind == TaxVAT); ICE and IRBPNR bases
+// are the same goods and would count twice.
+func (s SupportDocument) Subtotal() decimal.Decimal {
+	var sum decimal.Decimal
+	for _, t := range s.Taxes {
+		if t.Kind == TaxVAT {
+			sum = sum.Add(t.Base)
+		}
+	}
+	return sum
+}
+
+// Withholding is a comprobante de retención (07), version 2.0.0, on one or
+// more support documents.
 type Withholding struct {
 	Header   Header
 	Issuer   Issuer
 	Supplier Party
+	// SupplierKind is tipoSujetoRetenido; required when Supplier.IDType is
+	// IDForeign, optional (SupplierNone, 01 or 02) with any other.
+	SupplierKind SupplierKind
 	// FiscalPeriod is the fiscal period; only its year and month, as given in
 	// the value's own location, are used.
 	FiscalPeriod time.Time
-	Support      SupportDocument
-	Lines        []WithholdingLine
-	Additional   []AdditionalField
+	// Supports are the supplier's documents the withholding is made on, each
+	// with its own withholdings; at least one.
+	Supports   []SupportDocument
+	Additional []AdditionalField
 }

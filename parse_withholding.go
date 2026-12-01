@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"time"
+
+	"github.com/shopspring/decimal"
 )
 
 // readWithholding is what ParseWithholding reads: version 2.0.0 groups the
@@ -29,17 +32,16 @@ type readTaxV100 struct {
 	FechaEmisionDocSustento string `xml:"fechaEmisionDocSustento"`
 }
 
-const errSeveralSupports = "la retención tiene varios documentos de sustento y solo se lee uno"
-
 // ParseWithholding reads a withholding certificate (comprobante de retención
 // 07, versions 2.0.0 and 1.0.0). The same rules as ParseInvoice apply.
 //
-// Withholding models one support document, so this version reads a
-// certificate on a single document: one on several documents (a customer
-// withholding several invoices at once) is an error. The support document's
-// taxes must be VAT 0 % or 15 %, and each withholding renta or IVA. A 1.0.0
-// support document carries no sustento code, authorization, totals or
-// payments, and its date is optional, so those come back empty.
+// Every support document is read, in order of appearance. A 2.0.0 support
+// document's taxes are VAT (any code of table 17), ICE or IRBPNR (read with
+// their Kind; such a support document does not pass Validate), and each
+// withholding is renta or IVA. A 1.0.0 certificate lists taxes that name their
+// support document: they are grouped by (type, number), and a group carries
+// no sustento code, authorization, taxes, totals or payments; its date is
+// optional, so those come back empty.
 func ParseWithholding(data []byte) (*ParsedWithholding, error) {
 	w, info, err := parseWithholding(data)
 	if err != nil {
@@ -87,13 +89,18 @@ func parseWithholding(data []byte) (Withholding, *AuthorizationInfo, error) {
 	w.Issuer.KeepsAccounting = trim(wi.ObligadoContabilidad) == "SI"
 	w.Supplier = Party{IDType: IDType(trim(wi.TipoIdentificacionSujetoRetenido)), ID: trim(wi.IdentificacionSujetoRetenido),
 		Name: trim(wi.RazonSocialSujetoRetenido), RelatedParty: trim(wi.ParteRel) == "SI"}
+	w.SupplierKind = SupplierKind(trim(wi.TipoSujetoRetenido))
 	switch {
-	case len(doc.DocsSustento) > 1:
-		return Withholding{}, nil, errors.New(errSeveralSupports)
-	case len(doc.DocsSustento) == 1:
-		w.Support, w.Lines, err = readSupportV200(doc.DocsSustento[0])
+	case len(doc.DocsSustento) > 0:
+		for _, d := range doc.DocsSustento {
+			var s SupportDocument
+			if s, err = readSupportV200(d); err != nil {
+				break
+			}
+			w.Supports = append(w.Supports, s)
+		}
 	case len(doc.Impuestos) > 0:
-		w.Support, w.Lines, err = readSupportV100(doc.Impuestos)
+		w.Supports, err = readSupportsV100(doc.Impuestos)
 	default:
 		err = errors.New("la retención no tiene documento de sustento")
 	}
@@ -107,79 +114,93 @@ func parseWithholding(data []byte) (Withholding, *AuthorizationInfo, error) {
 	return w, info, nil
 }
 
-// readSupportV200 reads a 2.0.0 docSustento: its VAT at 0 % or 15 % (any other
-// tax is an error), totals, payments and withholdings.
-func readSupportV200(d xmlDocSustento) (SupportDocument, []WithholdingLine, error) {
+// readSupportV200 reads a 2.0.0 docSustento: its taxes (VAT of table 17, ICE
+// and IRBPNR; any other is an error), totals, payments and withholdings.
+func readSupportV200(d xmlDocSustento) (SupportDocument, error) {
 	s := SupportDocument{DocType: DocType(trim(d.CodDocSustento)), Number: readDocumentNumber(d.NumDocSustento),
 		Authorization: trim(d.NumAutDocSustento), SustentoCode: trim(d.CodSustento)}
 	var err error
 	if s.IssueDate, err = readDate(d.FechaEmisionDocSustento); err != nil {
-		return SupportDocument{}, nil, err
+		return SupportDocument{}, err
+	}
+	// A payment abroad (02) is read as written, without validating it; 01 or
+	// an empty value is a local payment.
+	if trim(d.PagoLocExt) == "02" {
+		s.ForeignPayment = &ForeignPayment{Regime: FiscalRegime(trim(d.TipoRegi)), Country: trim(d.PaisEfecPago),
+			DoubleTaxTreaty:      trim(d.AplicConvDobTrib) == "SI",
+			SubjectToWithholding: trim(d.PagExtSujRetNorLeg) == "SI",
+			PreferentialRegime:   trim(d.PagoRegFis) == "SI"}
 	}
 	if s.Total, err = readAmount(d.ImporteTotal); err != nil {
-		return SupportDocument{}, nil, err
+		return SupportDocument{}, err
 	}
 	for _, t := range d.Impuestos {
 		base, err := readAmount(t.BaseImponible)
 		if err != nil {
-			return SupportDocument{}, nil, err
+			return SupportDocument{}, err
 		}
 		value, err := readAmount(t.ValorImpuesto)
 		if err != nil {
-			return SupportDocument{}, nil, err
+			return SupportDocument{}, err
 		}
-		rate, ok := vatRate(t.CodImpuestoDocSustento, t.CodigoPorcentaje)
-		switch {
-		case !ok:
-			return SupportDocument{}, nil, otherTax("el documento de sustento", t.CodImpuestoDocSustento, t.CodigoPorcentaje)
-		case rate == 15:
-			s.Subtotal15, s.IVA = s.Subtotal15.Add(base), s.IVA.Add(value)
-		default:
-			s.Subtotal0 = s.Subtotal0.Add(base)
+		kind, _ := classifyTax(t.CodImpuestoDocSustento, t.CodigoPorcentaje)
+		if kind == "" {
+			return SupportDocument{}, otherTax("el documento de sustento", t.CodImpuestoDocSustento, t.CodigoPorcentaje)
 		}
+		if tarifa := trim(t.Tarifa); kind == TaxVAT && tarifa != "" {
+			vc := VATCode(trim(t.CodigoPorcentaje))
+			d, err := decimal.NewFromString(tarifa)
+			rate, _ := vc.Rate()
+			if err != nil || (vc != VATDifferentiated && !d.Equal(rate)) {
+				return SupportDocument{}, fmt.Errorf("la tarifa de IVA no es válida: %q", tarifa)
+			}
+		}
+		s.Taxes = append(s.Taxes, SupportTax{Kind: kind, Code: trim(t.CodigoPorcentaje), Base: base, Amount: value})
 	}
 	for _, p := range d.Pagos {
 		amount, err := readAmount(p.Total)
 		if err != nil {
-			return SupportDocument{}, nil, err
+			return SupportDocument{}, err
 		}
 		s.Payments = append(s.Payments, Payment{Method: trim(p.FormaPago), Amount: amount})
 	}
-	var lines []WithholdingLine
 	for _, r := range d.Retenciones {
 		l, err := readWithholdingLine(r)
 		if err != nil {
-			return SupportDocument{}, nil, err
+			return SupportDocument{}, err
 		}
-		lines = append(lines, l)
+		s.Lines = append(s.Lines, l)
 	}
-	return s, lines, nil
+	return s, nil
 }
 
-// readSupportV100 reads the 1.0.0 taxes, which must all name the same support
-// document.
-func readSupportV100(taxes []readTaxV100) (SupportDocument, []WithholdingLine, error) {
-	first := taxes[0]
-	s := SupportDocument{DocType: DocType(trim(first.CodDocSustento)), Number: readDocumentNumber(first.NumDocSustento)}
-	// The date is optional in 1.0.0: an empty one stays zero.
-	if date := trim(first.FechaEmisionDocSustento); date != "" {
-		var err error
-		if s.IssueDate, err = readDate(date); err != nil {
-			return SupportDocument{}, nil, err
-		}
-	}
-	lines := make([]WithholdingLine, 0, len(taxes))
+// readSupportsV100 groups the 1.0.0 taxes by support document (type and
+// number), in order of appearance; each group is a SupportDocument with its
+// lines.
+func readSupportsV100(taxes []readTaxV100) ([]SupportDocument, error) {
+	var out []SupportDocument
 	for _, t := range taxes {
-		if trim(t.CodDocSustento) != string(s.DocType) || readDocumentNumber(t.NumDocSustento) != s.Number {
-			return SupportDocument{}, nil, errors.New(errSeveralSupports)
+		docType, number := DocType(trim(t.CodDocSustento)), readDocumentNumber(t.NumDocSustento)
+		k := slices.IndexFunc(out, func(s SupportDocument) bool { return s.DocType == docType && s.Number == number })
+		if k < 0 {
+			s := SupportDocument{DocType: docType, Number: number}
+			// The date is optional in 1.0.0: an empty one stays zero.
+			if date := trim(t.FechaEmisionDocSustento); date != "" {
+				var err error
+				if s.IssueDate, err = readDate(date); err != nil {
+					return nil, err
+				}
+			}
+			out = append(out, s)
+			k = len(out) - 1
 		}
 		l, err := readWithholdingLine(t.xmlRetencion)
 		if err != nil {
-			return SupportDocument{}, nil, err
+			return nil, err
 		}
-		lines = append(lines, l)
+		out[k].Lines = append(out[k].Lines, l)
 	}
-	return s, lines, nil
+	return out, nil
 }
 
 func readWithholdingLine(r xmlRetencion) (WithholdingLine, error) {

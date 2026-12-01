@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<factura id="comprobante" version="1.1.0">
+  <infoTributaria>
+    <ambiente>1</ambiente>
+    <tipoEmision>1</tipoEmision>
+    <razonSocial>NEGOCIO DE PRUEBA S.A.</razonSocial>
+    <nombreComercial>NEGOCIO</nombreComercial>
+    <ruc>1790000002001</ruc>
+    <claveAcceso>2011202601179000000200110010010000000311234567816</claveAcceso>
+    <codDoc>01</codDoc>
+    <estab>001</estab>
+    <ptoEmi>001</ptoEmi>
+    <secuencial>000000031</secuencial>
+    <dirMatriz>Av. Amazonas N1-1</dirMatriz>
+  </infoTributaria>
+  <infoFactura>
+    <fechaEmision>20/11/2026</fechaEmision>
+    <dirEstablecimiento>Av. Amazonas N1-1</dirEstablecimiento>
+    <obligadoContabilidad>SI</obligadoContabilidad>
+    <tipoIdentificacionComprador>04</tipoIdentificacionComprador>
+    <razonSocialComprador>CLIENTE DE PRUEBA S.A.</razonSocialComprador>
+    <identificacionComprador>1790000000001</identificacionComprador>
+    <totalSinImpuestos>10.00</totalSinImpuestos>
+    <totalDescuento>0.00</totalDescuento>
+    <totalConImpuestos>
+      <totalImpuesto>
+        <codigo>3</codigo>
+        <codigoPorcentaje>3051</codigoPorcentaje>
+        <baseImponible>10.00</baseImponible>
+        <valor>1.00</valor>
+      </totalImpuesto>
+      <totalImpuesto>
+        <codigo>2</codigo>
+        <codigoPorcentaje>4</codigoPorcentaje>
+        <baseImponible>11.00</baseImponible>
+        <tarifa>15</tarifa>
+        <valor>1.65</valor>
+      </totalImpuesto>
+      <totalImpuesto>
+        <codigo>5</codigo>
+        <codigoPorcentaje>5001</codigoPorcentaje>
+        <baseImponible>1.00</baseImponible>
+        <valor>0.02</valor>
+      </totalImpuesto>
+    </totalConImpuestos>
+    <propina>0.00</propina>
+    <importeTotal>12.67</importeTotal>
+    <moneda>DOLAR</moneda>
+    <pagos>
+      <pago>
+        <formaPago>20</formaPago>
+        <total>12.67</total>
+      </pago>
+    </pagos>
+  </infoFactura>
+  <detalles>
+    <detalle>
+      <codigoPrincipal>P-010</codigoPrincipal>
+      <descripcion>Bebida con ICE</descripcion>
+      <cantidad>1.000000</cantidad>
+      <precioUnitario>10.000000</precioUnitario>
+      <descuento>0.00</descuento>
+      <precioTotalSinImpuesto>10.00</precioTotalSinImpuesto>
+      <impuestos>
+        <impuesto>
+          <codigo>3</codigo>
+          <codigoPorcentaje>3051</codigoPorcentaje>
+          <tarifa>10</tarifa>
+          <baseImponible>10.00</baseImponible>
+          <valor>1.00</valor>
+        </impuesto>
+        <impuesto>
+          <codigo>2</codigo>
+          <codigoPorcentaje>4</codigoPorcentaje>
+          <tarifa>15</tarifa>
+          <baseImponible>11.00</baseImponible>
+          <valor>1.65</valor>
+        </impuesto>
+        <impuesto>
+          <codigo>5</codigo>
+          <codigoPorcentaje>5001</codigoPorcentaje>
+          <tarifa>0.02</tarifa>
+          <baseImponible>1.00</baseImponible>
+          <valor>0.02</valor>
+        </impuesto>
+      </impuestos>
+    </detalle>
+  </detalles>
+</factura>

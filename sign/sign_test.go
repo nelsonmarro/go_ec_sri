@@ -65,9 +65,33 @@ func TestSignProducesVerifiableValidDocuments(t *testing.T) {
 	}
 }
 
+func TestSignNewDocuments(t *testing.T) {
+	p12 := newTestP12(t, time.Now().Add(-time.Hour), testPassphrase)
+	tributaria := `<infoTributaria><ambiente>1</ambiente><tipoEmision>1</tipoEmision><razonSocial>EMISOR DE PRUEBA</razonSocial><ruc>1790000002001</ruc></infoTributaria>`
+	for _, tt := range []struct {
+		name string
+		doc  sri.DocType
+		root string
+		ver  string
+	}{
+		{"debit note", sri.DocDebitNote, "notaDebito", "1.0.0"},
+		{"delivery guide", sri.DocDeliveryGuide, "guiaRemision", "1.1.0"},
+		{"purchase settlement", sri.DocPurchaseSettlement, "liquidacionCompra", "1.1.0"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			xml := `<?xml version="1.0" encoding="UTF-8"?><` + tt.root + ` id="comprobante" version="` + tt.ver + `">` + tributaria + `</` + tt.root + `>`
+			signed, err := Sign(tt.doc, []byte(xml), p12, testPassphrase)
+			require.NoError(t, err)
+			assert.Contains(t, string(signed), "<ds:Signature")
+			assert.Contains(t, string(signed), "<"+tt.root)
+			require.NoError(t, signer.Verify(string(signed)))
+		})
+	}
+}
+
 func TestSignRejectsUnsupportedDocType(t *testing.T) {
 	p12 := newTestP12(t, time.Now(), testPassphrase)
-	for _, doc := range []sri.DocType{sri.DocSalesNote, "99", ""} {
+	for _, doc := range []sri.DocType{sri.DocSalesNote, sri.DocForeignVoucher, "99", ""} {
 		_, err := Sign(doc, readGolden(t, "invoice_01.golden.xml"), p12, testPassphrase)
 		require.Error(t, err)
 		assert.Equal(t, "el comprobante tipo \""+string(doc)+"\" no se puede firmar", err.Error())

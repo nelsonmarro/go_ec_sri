@@ -112,10 +112,11 @@ func authorizedSamples(t *testing.T) map[string]Authorization {
 			Environment: env, XML: readGolden(t, golden)}
 	}
 	return map[string]Authorization{
-		"invoice_01.xml":                 authorizedInvoice(t),
-		"credit_note_04.xml":             sample("credit_note_04.golden.xml", "1911202604179000000200110010010000000081234567817", EnvironmentTest, time.Date(2026, 11, 19, 14, 5, 0, 0, time.UTC)),
-		"withholding_07.xml":             sample("withholding_07.golden.xml", "1611202607179000000200110010020000000151234567819", EnvironmentTest, time.Date(2026, 11, 16, 13, 0, 0, 0, time.UTC)),
-		"withholding_07_informative.xml": sample("withholding_07_informative.golden.xml", "1611202607179000000200110010020000000151234567819", EnvironmentTest, time.Date(2026, 11, 16, 13, 0, 0, 0, time.UTC)),
+		"invoice_01.xml":                  authorizedInvoice(t),
+		"credit_note_04.xml":              sample("credit_note_04.golden.xml", "1911202604179000000200110010010000000081234567817", EnvironmentTest, time.Date(2026, 11, 19, 14, 5, 0, 0, time.UTC)),
+		"withholding_07.xml":              sample("withholding_07.golden.xml", "1611202607179000000200110010020000000151234567819", EnvironmentTest, time.Date(2026, 11, 16, 13, 0, 0, 0, time.UTC)),
+		"withholding_07_two_supports.xml": sample("withholding_07_two_supports.golden.xml", twoSupportsKey, EnvironmentTest, time.Date(2026, 11, 16, 13, 0, 0, 0, time.UTC)),
+		"withholding_07_informative.xml":  sample("withholding_07_informative.golden.xml", "1611202607179000000200110010020000000151234567819", EnvironmentTest, time.Date(2026, 11, 16, 13, 0, 0, 0, time.UTC)),
 	}
 }
 

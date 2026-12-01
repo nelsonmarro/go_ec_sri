@@ -11,7 +11,7 @@ import (
 
 type signFunc func(string, []byte, *signer.SignOptions) (string, error)
 
-// Sign signs xml (an invoice, credit note or withholding) with the PKCS#12
+// Sign signs xml (an invoice, purchase settlement, credit note, debit note, delivery guide or withholding) with the PKCS#12
 // certificate p12 using XAdES-BES with SHA-1, the algorithm the SRI accepts.
 // Errors are in Spanish and never include the password.
 func Sign(doc sri.DocType, xml []byte, p12 []byte, password string) ([]byte, error) {
@@ -21,6 +21,12 @@ func Sign(doc sri.DocType, xml []byte, p12 []byte, password string) ([]byte, err
 		fn = signer.SignInvoice
 	case sri.DocCreditNote:
 		fn = signer.SignCreditNote
+	case sri.DocDebitNote:
+		fn = signer.SignDebitNote
+	case sri.DocDeliveryGuide:
+		fn = signer.SignDeliveryGuide
+	case sri.DocPurchaseSettlement:
+		fn = signer.SignPurchaseSettlement
 	case sri.DocWithholding:
 		fn = signer.SignWithholdingCertificate
 	default:

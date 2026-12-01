@@ -2,8 +2,6 @@ package sri
 
 import (
 	"strconv"
-
-	"github.com/shopspring/decimal"
 )
 
 // InvoiceXML validates the invoice and builds its unsigned XML (factura,
@@ -12,8 +10,8 @@ import (
 // numeric code (crypto/rand).
 //
 // The totals come from Totals(): each line prints its own VAT, cent spread
-// included. Texts are trimmed, their line breaks collapsed and capped at the
-// schema length; an empty item code becomes GEN; a final consumer is printed
+// included. Texts are trimmed and their line breaks collapsed; one over the
+// schema length is refused (text_too_long), never cut; an empty item code becomes GEN; a final consumer is printed
 // as CONSUMIDOR FINAL. The buyer's address goes to direccionComprador; the
 // email and phone are not printed (add them as additional fields).
 func InvoiceXML(inv Invoice) (Built, error) {
@@ -32,16 +30,16 @@ func InvoiceXML(inv Invoice) (Built, error) {
 		InfoTributaria: infoTributaria(inv.Issuer, inv.Header, DocInvoice, key),
 		InfoFactura: xmlInvoiceInfo{
 			FechaEmision:                inv.Header.IssueDate.Format(dateLayout),
-			DirEstablecimiento:          xmlText(inv.Issuer.EstablishmentAddress, maxTextLen),
+			DirEstablecimiento:          normalizeText(inv.Issuer.EstablishmentAddress),
 			ContribuyenteEspecial:       inv.Issuer.SpecialTaxpayerNumber,
 			ObligadoContabilidad:        siNo(inv.Issuer.KeepsAccounting),
 			TipoIdentificacionComprador: string(inv.Buyer.IDType),
 			RazonSocialComprador:        buyerName(inv.Buyer),
 			IdentificacionComprador:     inv.Buyer.ID,
-			DireccionComprador:          xmlText(inv.Buyer.Address, maxTextLen),
-			TotalSinImpuestos:           totals.Subtotal0.Add(totals.Subtotal15).StringFixed(2),
+			DireccionComprador:          normalizeText(inv.Buyer.Address),
+			TotalSinImpuestos:           totals.Subtotal.StringFixed(2),
 			TotalDescuento:              totals.Discount.StringFixed(2),
-			Propina:                     "0.00",
+			Propina:                     inv.Tip.StringFixed(2),
 			ImporteTotal:                totals.Total.StringFixed(2),
 			Moneda:                      currency,
 		},
@@ -58,8 +56,8 @@ func InvoiceXML(inv Invoice) (Built, error) {
 	}
 	for i, l := range inv.Lines {
 		doc.Detalles = append(doc.Detalles, xmlInvoiceLine{
-			CodigoPrincipal: lineCode(l.Code), CodigoAuxiliar: xmlText(l.AuxCode, maxCodeLen),
-			Descripcion: xmlText(l.Description, maxTextLen),
+			CodigoPrincipal: lineCode(l.Code), CodigoAuxiliar: normalizeText(l.AuxCode),
+			Descripcion: normalizeText(l.Description),
 			Cantidad:    l.Quantity.StringFixed(6), PrecioUnitario: l.UnitPrice.StringFixed(6),
 			Descuento: l.Discount.StringFixed(2), PrecioTotalSinImpuesto: totals.Lines[i].Subtotal.StringFixed(2),
 			Impuestos: lineTax(l, totals.Lines[i]),
@@ -78,14 +76,12 @@ type taxTotal struct {
 	Codigo, CodigoPorcentaje, BaseImponible, Tarifa, Valor string
 }
 
-// taxTotals returns one VAT total per rate with a positive base, 0 % first.
+// taxTotals returns one VAT total per code with a positive base, in code order.
 func taxTotals(t Totals) []taxTotal {
-	var out []taxTotal
-	if t.Subtotal0.IsPositive() {
-		out = append(out, taxTotal{vatTaxCode, "0", t.Subtotal0.StringFixed(2), "0", decimal.Zero.StringFixed(2)})
-	}
-	if t.Subtotal15.IsPositive() {
-		out = append(out, taxTotal{vatTaxCode, "4", t.Subtotal15.StringFixed(2), "15", t.IVA.StringFixed(2)})
+	out := make([]taxTotal, 0, len(t.VAT))
+	for _, v := range t.VAT {
+		rate, _ := v.Code.Rate()
+		out = append(out, taxTotal{vatTaxCode, string(v.Code), v.Base.StringFixed(2), rate.StringFixed(0), v.Amount.StringFixed(2)})
 	}
 	return out
 }

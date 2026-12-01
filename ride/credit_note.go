@@ -18,7 +18,7 @@ import (
 // the full-width «Comprobante que se modifica» block. It is deliberately
 // conservative (capital letters are wider than the average): the row may end
 // up a little taller than needed, never shorter.
-const creditNoteReasonChars = 95
+const creditNoteReasonChars = 75
 
 // CreditNote writes the RIDE (PDF) of an authorized credit note to w.
 // authorizedXML must be the <autorizacion> envelope; a bare receipt is
@@ -44,6 +44,7 @@ func CreditNote(w io.Writer, authorizedXML []byte, opts Options) error {
 		modifiedBlock(cn),
 		itemsTable(cn.Lines, p.Totals.Lines),
 		creditNoteTotalsBlock(totalsRows(p.Totals)),
+		additionalInfoRows(cn.Additional),
 	)
 }
 

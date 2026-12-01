@@ -25,7 +25,7 @@ func CreditNoteXML(cn CreditNote) (Built, error) {
 		InfoTributaria: infoTributaria(cn.Issuer, cn.Header, DocCreditNote, key),
 		InfoNotaCredito: xmlCreditNoteInfo{
 			FechaEmision:                cn.Header.IssueDate.Format(dateLayout),
-			DirEstablecimiento:          xmlText(cn.Issuer.EstablishmentAddress, maxTextLen),
+			DirEstablecimiento:          normalizeText(cn.Issuer.EstablishmentAddress),
 			TipoIdentificacionComprador: string(cn.Buyer.IDType),
 			RazonSocialComprador:        buyerName(cn.Buyer),
 			IdentificacionComprador:     cn.Buyer.ID,
@@ -34,10 +34,10 @@ func CreditNoteXML(cn CreditNote) (Built, error) {
 			CodDocModificado:            string(DocInvoice),
 			NumDocModificado:            cn.ModifiedNumber,
 			FechaEmisionDocSustento:     cn.ModifiedDate.Format(dateLayout),
-			TotalSinImpuestos:           totals.Subtotal0.Add(totals.Subtotal15).StringFixed(2),
+			TotalSinImpuestos:           totals.Subtotal.StringFixed(2),
 			ValorModificacion:           totals.Total.StringFixed(2),
 			Moneda:                      currency,
-			Motivo:                      xmlText(cn.Reason, maxTextLen),
+			Motivo:                      normalizeText(cn.Reason),
 		},
 	}
 	for _, t := range taxTotals(totals) {
@@ -47,8 +47,8 @@ func CreditNoteXML(cn CreditNote) (Built, error) {
 	}
 	for i, l := range cn.Lines {
 		doc.Detalles = append(doc.Detalles, xmlCreditNoteLine{
-			CodigoInterno: lineCode(l.Code), CodigoAdicional: xmlText(l.AuxCode, maxCodeLen),
-			Descripcion: xmlText(l.Description, maxTextLen),
+			CodigoInterno: lineCode(l.Code), CodigoAdicional: normalizeText(l.AuxCode),
+			Descripcion: normalizeText(l.Description),
 			Cantidad:    l.Quantity.StringFixed(6), PrecioUnitario: l.UnitPrice.StringFixed(6),
 			Descuento: l.Discount.StringFixed(2), PrecioTotalSinImpuesto: totals.Lines[i].Subtotal.StringFixed(2),
 			Impuestos: lineTax(l, totals.Lines[i]),

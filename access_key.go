@@ -32,8 +32,10 @@ func GenerateAccessKey(issueDate time.Time, doc DocType, ruc string, env Environ
 	if env != EnvironmentTest && env != EnvironmentProduction {
 		return "", errors.New("el ambiente del SRI debe ser pruebas (1) o producción (2)")
 	}
-	if doc != DocInvoice && doc != DocCreditNote && doc != DocWithholding {
-		return "", errors.New("el tipo de comprobante debe ser 01, 04 o 07")
+	switch doc {
+	case DocInvoice, DocPurchaseSettlement, DocCreditNote, DocDebitNote, DocDeliveryGuide, DocWithholding:
+	default:
+		return "", errors.New("el tipo de comprobante debe ser 01, 03, 04, 05, 06 o 07")
 	}
 	if !threeDigits.MatchString(establishment) || !threeDigits.MatchString(emissionPoint) || !nineDigits.MatchString(sequential) {
 		return "", errors.New("establecimiento, punto de emisión y secuencial deben tener 3, 3 y 9 dígitos")

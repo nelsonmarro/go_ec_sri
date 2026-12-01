@@ -37,7 +37,8 @@ func Withholding(w io.Writer, authorizedXML []byte, opts Options) error {
 	return render(w, "la retención",
 		head,
 		partyBlock(wh.Supplier, wh.Header.IssueDate, "Período Fiscal: "+period),
-		withholdingTable(withholdingRowValues(wh, period), money(withheldTotal(wh.Lines))),
+		withholdingTable(withholdingRowValues(wh, period), money(withheldTotal(wh.Supports))),
+		additionalInfoRows(wh.Additional),
 	)
 }
 
@@ -49,7 +50,7 @@ var withholdingColumns = []struct {
 	{"Base Imponible", 2}, {"Impuesto", 1}, {"Código", 1}, {"Porcentaje", 1}, {"Valor Retenido", 2},
 }
 
-// withholdingTable draws the header, one row per withholding line and the total.
+// withholdingTable draws the header, one row per withholding line of every support document and the total.
 func withholdingTable(values [][]string, total string) []core.Row {
 	header := row.New(8)
 	for _, h := range withholdingColumns {
@@ -75,11 +76,13 @@ func withholdingTable(values [][]string, total string) []core.Row {
 // line, in column order.
 func withholdingRowValues(wh sri.Withholding, period string) [][]string {
 	var rows [][]string
-	for _, l := range wh.Lines {
-		rows = append(rows, []string{
-			docName(wh.Support.DocType), wh.Support.Number, formatDate(wh.Support.IssueDate), period,
-			money(l.Base), taxName(l.Tax), l.Code, quantity(l.Percentage) + " %", money(l.Amount),
-		})
+	for _, s := range wh.Supports {
+		for _, l := range s.Lines {
+			rows = append(rows, []string{
+				docName(s.DocType), s.Number, formatDate(s.IssueDate), period,
+				money(l.Base), taxName(l.Tax), l.Code, quantity(l.Percentage) + " %", money(l.Amount),
+			})
+		}
 	}
 	return rows
 }
@@ -94,21 +97,30 @@ func taxName(t sri.WithholdingTax) string {
 	return string(t)
 }
 
+// docName is the label of a support document type. The column is narrow, so
+// short labels keep each row on one line where they can.
 func docName(d sri.DocType) string {
 	switch d {
 	case sri.DocInvoice:
 		return "FACTURA"
 	case sri.DocSalesNote:
 		return "NOTA DE VENTA"
+	case sri.DocPurchaseSettlement:
+		return "LIQUIDACIÓN"
+	case sri.DocForeignVoucher:
+		return "EXTERIOR"
 	}
 	return string(d)
 }
 
-// withheldTotal adds the withheld values as printed in each line.
-func withheldTotal(lines []sri.WithholdingLine) decimal.Decimal {
+// withheldTotal adds the withheld values as printed in each line of every
+// support document.
+func withheldTotal(supports []sri.SupportDocument) decimal.Decimal {
 	total := decimal.Zero
-	for _, l := range lines {
-		total = total.Add(l.Amount)
+	for _, s := range supports {
+		for _, l := range s.Lines {
+			total = total.Add(l.Amount)
+		}
 	}
 	return total
 }

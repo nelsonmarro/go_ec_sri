@@ -2,12 +2,17 @@ package sri_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/nelsonmarro/go_ec_sri"
+	"github.com/nelsonmarro/go_ec_sri/ride"
+	"github.com/nelsonmarro/go_ec_sri/sign"
+	"github.com/nelsonmarro/go_ec_sri/soap"
 	"github.com/shopspring/decimal"
 )
 
@@ -43,7 +48,7 @@ func exampleInvoice() sri.Invoice {
 			Description: "Servicio de consultoría",
 			Quantity:    decimal.RequireFromString("2"),
 			UnitPrice:   decimal.RequireFromString("10.00"),
-			TaxRate:     15,
+			VAT:         sri.VAT15,
 		}},
 		Payments: []sri.Payment{{Method: "20", Amount: decimal.RequireFromString("23.00")}},
 		// The buyer's email and phone are not printed automatically:
@@ -122,4 +127,249 @@ func ExampleParseInvoice() {
 	fmt.Println(parsed.Invoice.Buyer.Name, parsed.Totals.Total, parsed.Authorization == nil)
 	// Output:
 	// JUAN PEREZ 23 true
+}
+
+func ExampleDebitNoteXML() {
+	inv := exampleInvoice()
+	note := sri.DebitNote{
+		Header: sri.Header{
+			Environment: sri.EnvironmentTest, Establishment: "001", EmissionPoint: "001",
+			Sequential: "9", IssueDate: exampleDate,
+		},
+		Issuer:         inv.Issuer,
+		Buyer:          inv.Buyer,
+		ModifiedNumber: "001-001-000000123", // the invoice it charges
+		ModifiedDate:   exampleDate,
+		Reasons: []sri.DebitReason{
+			{Reason: "Intereses por mora", Amount: decimal.RequireFromString("10.00"), VAT: sri.VAT15},
+			{Reason: "Gastos de cobranza", Amount: decimal.RequireFromString("5.00"), VAT: sri.VAT0},
+		},
+		Payments: []sri.Payment{{Method: "20", Amount: decimal.RequireFromString("16.50")}},
+	}
+	built, err := sri.DebitNoteXML(note)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(note.Totals().Total, strings.Contains(string(built.XML), "<notaDebito"))
+	// Output:
+	// 16.5 true
+}
+
+func ExamplePurchaseSettlementXML() {
+	inv := exampleInvoice()
+	settlement := sri.PurchaseSettlement{
+		Header: sri.Header{
+			Environment: sri.EnvironmentTest, Establishment: "001", EmissionPoint: "001",
+			Sequential: "5", IssueDate: exampleDate,
+		},
+		Issuer:   inv.Issuer,
+		Supplier: sri.Party{IDType: sri.IDCedula, ID: "1700000001", Name: "MARIA LOPEZ"},
+		Lines: []sri.Line{{
+			Code: "COMP01", Description: "Servicio de limpieza",
+			Quantity: decimal.RequireFromString("1"), UnitPrice: decimal.RequireFromString("40.00"),
+			VAT: sri.VAT0,
+		}},
+		Payments: []sri.Payment{{Method: "01", Amount: decimal.RequireFromString("40.00")}},
+	}
+	built, err := sri.PurchaseSettlementXML(settlement)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(settlement.Totals().Total, strings.Contains(string(built.XML), "<liquidacionCompra"))
+	// Output:
+	// 40 true
+}
+
+func ExampleDeliveryGuideXML() {
+	inv := exampleInvoice()
+	guide := sri.DeliveryGuide{
+		// The guide has no issue date of its own: Header.IssueDate only goes
+		// into the access key.
+		Header: sri.Header{
+			Environment: sri.EnvironmentTest, Establishment: "001", EmissionPoint: "001",
+			Sequential: "3", IssueDate: exampleDate,
+		},
+		Issuer:         inv.Issuer,
+		Origin:         "Av. Ficticia 123 y Calle Falsa",
+		Carrier:        sri.Party{IDType: sri.IDCedula, ID: "1700000001", Name: "TRANSPORTES DE PRUEBA"},
+		Plate:          "ABC1234",
+		TransportStart: exampleDate,
+		TransportEnd:   exampleDate.AddDate(0, 0, 1),
+		Recipients: []sri.GuideRecipient{{
+			ID: "1700000001", Name: "JUAN PEREZ", Address: "Calle Falsa 456",
+			Reason: "Venta",
+			Items: []sri.GuideItem{{
+				Code: "SERV01", Description: "Caja de repuestos",
+				Quantity: decimal.RequireFromString("2"),
+			}},
+		}},
+	}
+	built, err := sri.DeliveryGuideXML(guide)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(strings.Contains(string(built.XML), "<guiaRemision"), strings.Contains(string(built.XML), "<fechaEmision>"))
+	// Output:
+	// true false
+}
+
+func ExampleWithholdingXML() {
+	inv := exampleInvoice()
+	w := sri.Withholding{
+		Header: sri.Header{
+			Environment: sri.EnvironmentTest, Establishment: "001", EmissionPoint: "001",
+			Sequential: "7", IssueDate: exampleDate,
+		},
+		Issuer:       inv.Issuer,
+		Supplier:     sri.Party{IDType: sri.IDRUC, ID: "1790000000001", Name: "PROVEEDOR DE PRUEBA S.A."},
+		FiscalPeriod: exampleDate,
+		// One support document per supplier invoice withheld; each carries its
+		// own taxes, payments and withholdings.
+		Supports: []sri.SupportDocument{{
+			DocType: sri.DocInvoice, Number: "001-001-000000050", IssueDate: exampleDate,
+			SustentoCode: "01",
+			Taxes: []sri.SupportTax{{
+				Kind: sri.TaxVAT, Code: string(sri.VAT15),
+				Base: decimal.RequireFromString("100.00"), Amount: decimal.RequireFromString("15.00"),
+			}},
+			Total:    decimal.RequireFromString("115.00"),
+			Payments: []sri.Payment{{Method: "20", Amount: decimal.RequireFromString("115.00")}},
+			Lines: []sri.WithholdingLine{{
+				Tax: sri.WithholdingRenta, Code: "312",
+				Base: decimal.RequireFromString("100.00"), Percentage: decimal.RequireFromString("1.75"),
+				Amount: decimal.RequireFromString("1.75"),
+			}},
+		}},
+	}
+	built, err := sri.WithholdingXML(w)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	fmt.Println(strings.Contains(string(built.XML), "<comprobanteRetencion"))
+	// Output:
+	// true
+}
+
+func ExampleSettleCreditVAT() {
+	// The invoice's 15 % base is 100.00 with VAT 15.00. A first note credited
+	// 33.33 (VAT 5.00); a second one credits another 33.33. Settling to the
+	// cent makes the notes add up to the invoice's VAT.
+	vat, ok := sri.SettleCreditVAT(sri.VAT15,
+		decimal.RequireFromString("33.33"), decimal.RequireFromString("5.00"),
+		decimal.RequireFromString("33.33"))
+	fmt.Println(vat, ok)
+	// Pass it on the note: sri.CreditNote{ExactVAT: []sri.VATAmount{{Code: sri.VAT15, Amount: vat}}}
+	// Output:
+	// 5 true
+}
+
+func ExampleRUCCheckDigit() {
+	// The check digit is advisory: the SRI has issued valid RUCs that fail it,
+	// so a false result warns and never rejects (ValidRUC is the gate).
+	kind, ok := sri.RUCCheckDigit("1790000002001")
+	fmt.Println(sri.ValidRUC("1790000002001"), kind, ok)
+	// Output:
+	// true private false
+}
+
+func ExampleTruncateText() {
+	// The library never cuts a text: above the limit it is a text_too_long
+	// error. Callers that prefer to cut do it explicitly.
+	fmt.Println(sri.TruncateText("  Servicio   de consultoría ", 12))
+	fmt.Println(sri.MaxTextLen)
+	// Output:
+	// Servicio de
+	// 300
+}
+
+func ExampleVATRates() {
+	for _, r := range sri.VATRates() {
+		fmt.Printf("%s %s\n", r.Code, r.Name)
+	}
+	// Output:
+	// 0 0 %
+	// 2 12 %
+	// 3 14 %
+	// 4 15 %
+	// 5 5 %
+	// 6 No objeto de impuesto
+	// 7 Exento de IVA
+	// 8 IVA diferenciado
+	// 10 13 %
+}
+
+func ExampleReissuePlan() {
+	plan := sri.ReissuePlan([]sri.Message{{Identifier: "45", Type: sri.MessageError}})
+	fmt.Println(plan.NewSequential, plan.NewKey)
+	// Output:
+	// true true
+}
+
+// Emit a document end to end: build, sign, send, authorize and draw the RIDE.
+// It uses the network and a certificate, so it is compiled but not run.
+func Example_emit() {
+	var p12 []byte // you load the .p12 and its password; the library reads no files
+	password := os.Getenv("SRI_P12_PASSWORD")
+	ctx := context.Background()
+
+	built, err := sri.InvoiceXML(exampleInvoice()) // validates and builds the unsigned XML
+	if err != nil {
+		fmt.Println(err) // sri.ValidationErrors
+		return
+	}
+	signed, err := sign.Sign(sri.DocInvoice, built.XML, p12, password)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	client := soap.New()
+	rec, err := client.Send(ctx, sri.EnvironmentTest, signed)
+	if err != nil {
+		fmt.Println(soap.Retryable(err), err)
+		return
+	}
+	if rec.Status != sri.ReceptionReceived {
+		for _, m := range rec.Messages {
+			fmt.Println(sri.ExplainFor(sri.DocInvoice, m).Title)
+		}
+		return
+	}
+	// Ask again later if the state is EN PROCESO or empty.
+	auth, err := client.Authorize(ctx, sri.EnvironmentTest, built.AccessKey)
+	if err != nil || auth.Status != sri.StatusAuthorized {
+		return
+	}
+	envelope, err := sri.AuthorizedXML(*auth) // the authorized receipt you keep
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	var pdf bytes.Buffer
+	if err := ride.Invoice(&pdf, envelope, ride.Options{}); err != nil {
+		fmt.Println(err)
+		return
+	}
+	_ = os.WriteFile("factura.pdf", pdf.Bytes(), 0o644)
+}
+
+// The v0.2.0 shapes a v0.1.0 caller has to move to (see the migration guide
+// in the README).
+func Example_migration() {
+	// Line.TaxRate int became Line.VAT, a code of the SRI table 17.
+	line := sri.Line{
+		Code: "SERV01", Description: "Servicio",
+		Quantity: decimal.RequireFromString("1"), UnitPrice: decimal.RequireFromString("10.00"),
+		VAT: sri.VAT15,
+	}
+	// Totals.Subtotal0 and Subtotal15 became VATBase(code).
+	inv := exampleInvoice()
+	inv.Lines = []sri.Line{line}
+	t := inv.Totals()
+	fmt.Println(t.VATBase(sri.VAT15), t.VATBase(sri.VAT0), t.VATOf(sri.VAT15))
+	// Output:
+	// 10 0 1.5
 }

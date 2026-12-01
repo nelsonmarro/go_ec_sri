@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -13,8 +14,9 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-// Reading the authorized XML: ParseInvoice, ParseCreditNote and
-// ParseWithholding accept the bare receipt or the <autorizacion> envelope (the
+// Reading the authorized XML: the six Parse functions (ParseInvoice,
+// ParseCreditNote, ParseDebitNote, ParsePurchaseSettlement,
+// ParseDeliveryGuide and ParseWithholding) accept the bare receipt or the <autorizacion> envelope (the
 // receipt in CDATA or as escaped text, at any nesting, as the SRI answers it),
 // in UTF-8 or ISO-8859-1. They only turn the XML into the library types: they
 // do not validate the document (call Validate for that) and they do not check
@@ -53,8 +55,10 @@ type ParsedInvoice struct {
 // bare receipt. An envelope must be authorized: entries whose estado is not
 // AUTORIZADO are skipped and, when none is, it is an error.
 //
-// Only VAT 0 % and 15 % are read: any other tax (ICE, IRBPNR, another VAT
-// rate) is an error. Some data cannot come back as it was built:
+// Every VAT code of table 17 is read, and the ICE and IRBPNR of lines and
+// totals are read as printed (Line.OtherTaxes, Totals.OtherTaxes), never
+// recomputed; any other tax code is an error. Totals.Subtotal is the printed
+// totalSinImpuestos. Some data cannot come back as it was built:
 //   - calendar dates come back at midnight in Ecuador's time;
 //   - the buyer's email and phone are not in the XML (they stay in
 //     Additional when the issuer wrote them there);
@@ -103,12 +107,21 @@ func parseInvoice(data []byte) (*ParsedInvoice, error) {
 	if err := readTaxTotals(&totals, taxes); err != nil {
 		return nil, err
 	}
+	if totals.Subtotal, err = readAmount(fi.TotalSinImpuestos); err != nil {
+		return nil, err
+	}
 	if totals.Discount, err = readAmount(fi.TotalDescuento); err != nil {
 		return nil, err
 	}
 	if totals.Total, err = readAmount(fi.ImporteTotal); err != nil {
 		return nil, err
 	}
+	if trim(fi.Propina) != "" {
+		if inv.Tip, err = readAmount(fi.Propina); err != nil {
+			return nil, err
+		}
+	}
+	totals.Tip = inv.Tip
 	inv.Issuer.EstablishmentAddress = trim(fi.DirEstablecimiento)
 	inv.Issuer.SpecialTaxpayerNumber = trim(fi.ContribuyenteEspecial)
 	inv.Issuer.KeepsAccounting = trim(fi.ObligadoContabilidad) == "SI"
@@ -137,7 +150,8 @@ func parseInvoice(data []byte) (*ParsedInvoice, error) {
 }
 
 // ParseCreditNote reads a credit note (nota de crédito 04, versions 1.0.0 and
-// 1.1.0) that modifies an invoice. The same rules as ParseInvoice apply; the
+// 1.1.0) that modifies an invoice. The same rules as ParseInvoice apply (all
+// VAT codes, ICE and IRBPNR as printed); the
 // credit note prints no total discount, so Totals.Discount is the sum of the
 // printed line discounts.
 func ParseCreditNote(data []byte) (*ParsedCreditNote, error) {
@@ -191,6 +205,9 @@ func parseCreditNote(data []byte) (*ParsedCreditNote, error) {
 		taxes[i] = taxTotal{Codigo: t.Codigo, CodigoPorcentaje: t.CodigoPorcentaje, BaseImponible: t.BaseImponible, Valor: t.Valor}
 	}
 	if err := readTaxTotals(&totals, taxes); err != nil {
+		return nil, err
+	}
+	if totals.Subtotal, err = readAmount(ni.TotalSinImpuestos); err != nil {
 		return nil, err
 	}
 	if totals.Total, err = readAmount(ni.ValorModificacion); err != nil {
@@ -276,8 +293,9 @@ func readRimpe(legend string) RimpeRegime {
 }
 
 // readLine reads an invoice or credit note item with its printed subtotal
-// and VAT. Its only tax must be VAT 0 % or 15 % (the rate comes from the
-// percentage code; a tarifa, when written, must agree).
+// and taxes. It has exactly one VAT (any code of table 17; a tarifa, when
+// written, must agree with the code, except for code 8, which takes any
+// number) and may have ICE and IRBPNR, which are read as printed.
 func readLine(code, aux, description, qty, price, discount, subtotal string, taxes []xmlLineTax) (Line, LineTotals, error) {
 	l := Line{Code: trim(code), AuxCode: trim(aux), Description: trim(description)}
 	var lt LineTotals
@@ -290,60 +308,91 @@ func readLine(code, aux, description, qty, price, discount, subtotal string, tax
 			return Line{}, LineTotals{}, err
 		}
 	}
-	switch {
-	case len(taxes) == 0:
-		return Line{}, LineTotals{}, errors.New("un ítem no tiene IVA")
-	case len(taxes) > 1:
-		for _, t := range taxes {
-			if _, ok := vatRate(t.Codigo, t.CodigoPorcentaje); !ok {
-				return Line{}, LineTotals{}, otherTax("un ítem", t.Codigo, t.CodigoPorcentaje)
+	var vats []xmlLineTax
+	for _, t := range taxes {
+		switch kind, _ := classifyTax(t.Codigo, t.CodigoPorcentaje); kind {
+		case TaxVAT:
+			vats = append(vats, t)
+		case TaxICE, TaxIRBPNR:
+			lt2, err := readLineTax(kind, t)
+			if err != nil {
+				return Line{}, LineTotals{}, err
 			}
+			l.OtherTaxes = append(l.OtherTaxes, lt2)
+		default:
+			return Line{}, LineTotals{}, otherTax("un ítem", t.Codigo, t.CodigoPorcentaje)
 		}
+	}
+	switch {
+	case len(vats) == 0:
+		return Line{}, LineTotals{}, errors.New("un ítem no tiene IVA")
+	case len(vats) > 1:
 		return Line{}, LineTotals{}, errors.New("un ítem tiene más de un IVA")
 	}
-	t := taxes[0]
-	rate, ok := vatRate(t.Codigo, t.CodigoPorcentaje)
-	if !ok {
-		return Line{}, LineTotals{}, otherTax("un ítem", t.Codigo, t.CodigoPorcentaje)
-	}
+	t := vats[0]
+	vc := VATCode(trim(t.CodigoPorcentaje))
 	if tarifa := trim(t.Tarifa); tarifa != "" {
-		if d, err := decimal.NewFromString(tarifa); err != nil || !d.Equal(decimal.NewFromInt(int64(rate))) {
+		d, err := decimal.NewFromString(tarifa)
+		rate, _ := vc.Rate()
+		if err != nil || (vc != VATDifferentiated && !d.Equal(rate)) {
 			return Line{}, LineTotals{}, fmt.Errorf("la tarifa de IVA no es válida: %q", tarifa)
 		}
 	}
-	l.TaxRate = rate
+	l.VAT = vc
+	if lt.VATBase, err = readAmount(t.BaseImponible); err != nil {
+		return Line{}, LineTotals{}, err
+	}
 	if lt.IVA, err = readAmount(t.Valor); err != nil {
 		return Line{}, LineTotals{}, err
 	}
 	return l, lt, nil
 }
 
-// vatRate is the rate of VAT 0 % (code 2, percentage 0) or 15 % (code 2,
-// percentage 4); ok is false for any other tax.
-func vatRate(codigo, pct string) (rate int, ok bool) {
-	if trim(codigo) != vatTaxCode {
-		return 0, false
+// readLineTax reads the ICE or IRBPNR of a line exactly as printed.
+func readLineTax(kind TaxKind, t xmlLineTax) (LineTax, error) {
+	out := LineTax{Kind: kind, Code: trim(t.CodigoPorcentaje)}
+	var err error
+	if trim(t.Tarifa) != "" {
+		if out.Rate, err = readAmount(t.Tarifa); err != nil {
+			return LineTax{}, err
+		}
 	}
-	switch trim(pct) {
-	case "0":
-		return 0, true
-	case "4":
-		return 15, true
+	if out.Base, err = readAmount(t.BaseImponible); err != nil {
+		return LineTax{}, err
 	}
-	return 0, false
+	if out.Amount, err = readAmount(t.Valor); err != nil {
+		return LineTax{}, err
+	}
+	return out, nil
+}
+
+// classifyTax says what a codigo/codigoPorcentaje pair is: a VAT of table 17
+// (TaxVAT), an ICE (TaxICE), an IRBPNR (TaxIRBPNR) or none of them (empty).
+func classifyTax(codigo, pct string) (TaxKind, bool) {
+	switch kind := TaxKind(trim(codigo)); kind {
+	case TaxVAT:
+		if _, ok := VATCode(trim(pct)).Rate(); ok {
+			return TaxVAT, true
+		}
+	case TaxICE, TaxIRBPNR:
+		return kind, true
+	}
+	return "", false
 }
 
 // otherTax is the error for a tax this version does not read.
 func otherTax(where, codigo, pct string) error {
-	return fmt.Errorf("%s tiene un impuesto que no es IVA 0 %% ni 15 %%: %q", where, trim(codigo)+"/"+trim(pct))
+	return fmt.Errorf("%s tiene un impuesto que esta versión no lee: %q", where, trim(codigo)+"/"+trim(pct))
 }
 
-// readTaxTotals adds the printed VAT totals to t: the 0 % base to Subtotal0,
-// the 15 % base and its VAT to Subtotal15 and IVA. Any other tax is an error.
+// readTaxTotals adds the printed totals to t: the VAT entries one per code in
+// code order (entries of the same code summed), IVA as the sum of their
+// printed values, and the ICE and IRBPNR entries as printed. Any other tax is
+// an error. Subtotal is not touched: it is the printed totalSinImpuestos.
 func readTaxTotals(t *Totals, taxes []taxTotal) error {
 	for _, tax := range taxes {
-		rate, ok := vatRate(tax.Codigo, tax.CodigoPorcentaje)
-		if !ok {
+		kind, _ := classifyTax(tax.Codigo, tax.CodigoPorcentaje)
+		if kind == "" {
 			return otherTax("el comprobante", tax.Codigo, tax.CodigoPorcentaje)
 		}
 		base, err := readAmount(tax.BaseImponible)
@@ -354,12 +403,24 @@ func readTaxTotals(t *Totals, taxes []taxTotal) error {
 		if err != nil {
 			return err
 		}
-		if rate == 15 {
-			t.Subtotal15, t.IVA = t.Subtotal15.Add(base), t.IVA.Add(value)
-		} else {
-			t.Subtotal0 = t.Subtotal0.Add(base)
+		if kind != TaxVAT {
+			t.OtherTaxes = append(t.OtherTaxes, TaxTotal{Kind: kind, Code: trim(tax.CodigoPorcentaje), Base: base, Amount: value})
+			continue
+		}
+		code := VATCode(trim(tax.CodigoPorcentaje))
+		t.IVA = t.IVA.Add(value)
+		merged := false
+		for i := range t.VAT {
+			if t.VAT[i].Code == code {
+				t.VAT[i].Base, t.VAT[i].Amount = t.VAT[i].Base.Add(base), t.VAT[i].Amount.Add(value)
+				merged = true
+			}
+		}
+		if !merged {
+			t.VAT = append(t.VAT, VATTotal{Code: code, Base: base, Amount: value})
 		}
 	}
+	sort.SliceStable(t.VAT, func(a, b int) bool { return vatOrder(t.VAT[a].Code, t.VAT[b].Code) })
 	return nil
 }
 

@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -87,6 +86,27 @@ func TestParseRoundTrip(t *testing.T) {
 		assert.JSONEq(t, asJSON(t, in.Totals()), asJSON(t, p.Totals), "the printed totals are the input's")
 		assertInfo(t, p.Authorization, in.Header.AccessKey, auth["invoice_01.xml"].Date, EnvironmentTest)
 	})
+	t.Run("invoice with the nine rates", func(t *testing.T) {
+		in := goldenInvoiceRates()
+		p, err := ParseInvoice(readGolden(t, "invoice_01_rates.golden.xml"))
+		require.NoError(t, err)
+		want := in
+		want.Header.IssueDate = ecDate(2026, 11, 18)
+		assert.JSONEq(t, asJSON(t, want), asJSON(t, p.Invoice))
+		assert.JSONEq(t, asJSON(t, in.Totals()), asJSON(t, p.Totals), "the printed totals are the input's")
+	})
+	t.Run("invoice with a tip (golden round trip)", func(t *testing.T) {
+		in := goldenInvoiceTip()
+		p, err := ParseInvoice(readGolden(t, "invoice_01_tip.golden.xml"))
+		require.NoError(t, err)
+		want := in
+		want.Header.IssueDate = ecDate(2026, 11, 18)
+		assert.JSONEq(t, asJSON(t, want), asJSON(t, p.Invoice))
+		assert.JSONEq(t, asJSON(t, in.Totals()), asJSON(t, p.Totals), "the printed totals are the input's")
+		assertDec(t, "5.00", p.Invoice.Tip)
+		assertDec(t, "5.00", p.Totals.Tip)
+		assertDec(t, "138.00", p.Totals.Total)
+	})
 	t.Run("credit note", func(t *testing.T) {
 		in := goldenCreditNote()
 		p, err := ParseCreditNote(readFile(t, "authorized", "credit_note_04.xml"))
@@ -103,16 +123,31 @@ func TestParseRoundTrip(t *testing.T) {
 	}{
 		{"withholding_07.xml", goldenWithholding()},
 		{"withholding_07_informative.xml", goldenInformativeWithholding()},
+		{"withholding_07_two_supports.xml", goldenTwoSupports()},
 	} {
 		t.Run(c.file, func(t *testing.T) {
 			got, info, err := withholdingOf(ParseWithholding(readFile(t, "authorized", c.file)))
 			require.NoError(t, err)
 			want := c.in
-			want.Support.IssueDate = ecDate(2026, 11, 14)
+			want.Supports[0].IssueDate = ecDate(2026, 11, 14)
+			if len(want.Supports) > 1 {
+				want.Supports[1].IssueDate = ecDate(2026, 11, 15)
+			}
 			assert.JSONEq(t, asJSON(t, want), asJSON(t, got))
 			assertInfo(t, info, c.in.Header.AccessKey, auth[c.file].Date, EnvironmentTest)
 		})
 	}
+	t.Run("withholding to a foreign supplier (golden round trip)", func(t *testing.T) {
+		in := goldenForeign()
+		got, info, err := withholdingOf(ParseWithholding(readGolden(t, "withholding_07_foreign.golden.xml")))
+		require.NoError(t, err)
+		assert.Nil(t, info, "a bare receipt has no authorization")
+		want := in
+		want.Supports[0].IssueDate = ecDate(2026, 11, 14)
+		assert.JSONEq(t, asJSON(t, want), asJSON(t, got))
+		assert.Equal(t, SupplierCompany, got.SupplierKind)
+		assert.Equal(t, &ForeignPayment{Regime: RegimeGeneral, Country: "110", SubjectToWithholding: true}, got.Supports[0].ForeignPayment)
+	})
 }
 
 // Every field the builders print comes back, with the optional ones set.
@@ -144,10 +179,10 @@ func TestParseRoundTripOptionalFields(t *testing.T) {
 	assert.JSONEq(t, asJSON(t, cn), asJSON(t, gotCN))
 
 	w := goldenWithholding()
-	w.Support.IssueDate = ecDate(2026, 11, 14)
+	w.Supports[0].IssueDate = ecDate(2026, 11, 14)
 	w.Supplier.RelatedParty = true
 	w.Issuer.SpecialTaxpayerNumber = "5368"
-	w.Support.Authorization = "1411202601179000000000110010010000001231234567811"
+	w.Supports[0].Authorization = "1411202601179000000000110010010000001231234567811"
 	w.Additional = []AdditionalField{{Name: "Email", Value: "proveedor@ejemplo.com"}}
 	b, err = WithholdingXML(w)
 	require.NoError(t, err)
@@ -187,7 +222,7 @@ func TestParseBareReceipts(t *testing.T) {
 	w, info, err := withholdingOf(ParseWithholding(readGolden(t, "withholding_07.golden.xml")))
 	require.NoError(t, err)
 	assert.Nil(t, info)
-	assert.Equal(t, "001-001-000000123", w.Support.Number)
+	assert.Equal(t, "001-001-000000123", w.Supports[0].Number)
 }
 
 // A 07 version 1.0.0 in ISO-8859-1, without envelope: each tax names its
@@ -202,11 +237,11 @@ func TestParseWithholdingV100Latin1(t *testing.T) {
 		Issuer:       Issuer{RUC: "1790000000001", BusinessName: "COMERCIAL PEÑA CÍA. LTDA.", MainAddress: "Av. Colón 45", KeepsAccounting: true},
 		Supplier:     Party{IDType: IDRUC, ID: "1790000002001", Name: "NEGOCIO DE PRUEBA S.A."},
 		FiscalPeriod: ecDate(2025, 3, 1),
-		Support:      SupportDocument{DocType: DocInvoice, Number: "002-001-000004567", IssueDate: ecDate(2025, 3, 3)},
-		Lines: []WithholdingLine{
-			{Tax: WithholdingRenta, Code: "303", Base: dec("100.00"), Percentage: dec("10"), Amount: dec("10.00")},
-			{Tax: WithholdingIVA, Code: "1", Base: dec("15.00"), Percentage: dec("30"), Amount: dec("4.50")},
-		},
+		Supports: []SupportDocument{{DocType: DocInvoice, Number: "002-001-000004567", IssueDate: ecDate(2025, 3, 3),
+			Lines: []WithholdingLine{
+				{Tax: WithholdingRenta, Code: "303", Base: dec("100.00"), Percentage: dec("10"), Amount: dec("10.00")},
+				{Tax: WithholdingIVA, Code: "1", Base: dec("15.00"), Percentage: dec("30"), Amount: dec("4.50")},
+			}}},
 	}
 	assert.JSONEq(t, asJSON(t, want), asJSON(t, got))
 }
@@ -245,13 +280,13 @@ func TestParseWithholdingV200Envelope(t *testing.T) {
 		Issuer:       Issuer{RUC: "1790000000001", BusinessName: "CLIENTE & HIJOS S.A.", MainAddress: "Calle Sucre 123, Quito", KeepsAccounting: true},
 		Supplier:     Party{IDType: IDRUC, ID: "1790000002001", Name: "NEGOCIO DE PRUEBA S.A."},
 		FiscalPeriod: ecDate(2026, 11, 1),
-		Support: SupportDocument{DocType: DocInvoice, Number: "001-002-000000123", IssueDate: ecDate(2026, 11, 10), SustentoCode: "01",
-			Subtotal0: decimal.Zero, Subtotal15: dec("33.33"), IVA: dec("4.99"), Total: dec("38.32"),
-			Payments: []Payment{{Method: "20", Amount: dec("38.32")}}},
-		Lines: []WithholdingLine{
-			{Tax: WithholdingRenta, Code: "312", Base: dec("33.33"), Percentage: dec("1.75"), Amount: dec("0.58")},
-			{Tax: WithholdingIVA, Code: "2", Base: dec("4.99"), Percentage: dec("70"), Amount: dec("3.49")},
-		},
+		Supports: []SupportDocument{{DocType: DocInvoice, Number: "001-002-000000123", IssueDate: ecDate(2026, 11, 10), SustentoCode: "01",
+			Taxes: []SupportTax{{TaxVAT, "4", dec("33.33"), dec("4.99")}}, Total: dec("38.32"),
+			Payments: []Payment{{Method: "20", Amount: dec("38.32")}},
+			Lines: []WithholdingLine{
+				{Tax: WithholdingRenta, Code: "312", Base: dec("33.33"), Percentage: dec("1.75"), Amount: dec("0.58")},
+				{Tax: WithholdingIVA, Code: "2", Base: dec("4.99"), Percentage: dec("70"), Amount: dec("3.49")},
+			}}},
 	}
 	assert.JSONEq(t, asJSON(t, want), asJSON(t, got))
 	assertInfo(t, info, "1211202607179000000000120010030000000091234567815", time.Date(2026, 11, 12, 14, 15, 0, 0, time.UTC), EnvironmentProduction)
@@ -400,11 +435,6 @@ func TestParseErrors(t *testing.T) {
 			return []byte(strings.Split(string(readGolden(t, wh)), "<infoCompRetencion>")[0] + "</comprobanteRetencion>")
 		}, "no se pudo leer la retención: falta infoCompRetencion"},
 		{"bad fiscal period", wh, func(t *testing.T) []byte { return replaceIn(t, wh, "<periodoFiscal>11/2026", "<periodoFiscal>2026-11") }, `no se pudo leer la retención: el período fiscal no es válido: "2026-11"`},
-		{"several support documents", wh, func(t *testing.T) []byte {
-			doc := string(readGolden(t, wh))
-			sustento := doc[strings.Index(doc, "<docSustento>"):strings.Index(doc, "</docsSustento>")]
-			return []byte(strings.Replace(doc, "</docsSustento>", sustento+"</docsSustento>", 1))
-		}, "no se pudo leer la retención: la retención tiene varios documentos de sustento y solo se lee uno"},
 		{"no support document", wh, func(t *testing.T) []byte {
 			doc := string(readGolden(t, wh))
 			return []byte(doc[:strings.Index(doc, "<docsSustento>")] + doc[strings.Index(doc, "</docsSustento>")+len("</docsSustento>"):])
@@ -412,12 +442,12 @@ func TestParseErrors(t *testing.T) {
 		{"another withheld tax", wh, func(t *testing.T) []byte {
 			return replaceIn(t, wh, "<retencion><codigo>2</codigo>", "<retencion><codigo>6</codigo>")
 		}, `no se pudo leer la retención: el impuesto retenido no es renta ni IVA: "6"`},
-		{"support VAT of another rate", wh, func(t *testing.T) []byte {
-			return replaceIn(t, wh, "<codigoPorcentaje>4</codigoPorcentaje><baseImponible>100.00</baseImponible><tarifa>15", "<codigoPorcentaje>2</codigoPorcentaje><baseImponible>100.00</baseImponible><tarifa>12")
-		}, `no se pudo leer la retención: el documento de sustento tiene un impuesto que no es IVA 0 % ni 15 %: "2/2"`},
-		{"support tax that is not VAT", wh, func(t *testing.T) []byte {
-			return replaceIn(t, wh, "<codImpuestoDocSustento>2</codImpuestoDocSustento><codigoPorcentaje>0</codigoPorcentaje>", "<codImpuestoDocSustento>3</codImpuestoDocSustento><codigoPorcentaje>0</codigoPorcentaje>")
-		}, `no se pudo leer la retención: el documento de sustento tiene un impuesto que no es IVA 0 % ni 15 %: "3/0"`},
+		{"support tax 6", wh, func(t *testing.T) []byte {
+			return replaceIn(t, wh, "<codImpuestoDocSustento>2</codImpuestoDocSustento><codigoPorcentaje>0</codigoPorcentaje>", "<codImpuestoDocSustento>6</codImpuestoDocSustento><codigoPorcentaje>0</codigoPorcentaje>")
+		}, `no se pudo leer la retención: el documento de sustento tiene un impuesto que esta versión no lee: "6/0"`},
+		{"support VAT with a tarifa that does not match", wh, func(t *testing.T) []byte {
+			return replaceIn(t, wh, "<codigoPorcentaje>4</codigoPorcentaje><baseImponible>100.00</baseImponible><tarifa>15", "<codigoPorcentaje>4</codigoPorcentaje><baseImponible>100.00</baseImponible><tarifa>12")
+		}, `no se pudo leer la retención: la tarifa de IVA no es válida: "12"`},
 		{"bad support amount", wh, func(t *testing.T) []byte { return replaceIn(t, wh, "<importeTotal>135.00", "<importeTotal>mucho") }, `no se pudo leer la retención: el valor no es un número: "mucho"`},
 		{"bad support date", wh, func(t *testing.T) []byte {
 			return replaceIn(t, wh, "<fechaEmisionDocSustento>14/11/2026", "<fechaEmisionDocSustento>14.11.2026")
@@ -435,13 +465,6 @@ func TestParseErrors(t *testing.T) {
 	}
 }
 
-func TestParseWithholdingV100SeveralSupportDocuments(t *testing.T) {
-	doc := string(readFile(t, "read", "retencion_100_latin1.xml"))
-	doc = strings.Replace(doc, "<numDocSustento>002001000004567</numDocSustento>", "<numDocSustento>002001000004568</numDocSustento>", 1)
-	_, _, err := withholdingOf(ParseWithholding([]byte(doc)))
-	require.EqualError(t, err, "no se pudo leer la retención: la retención tiene varios documentos de sustento y solo se lee uno")
-}
-
 func TestParseTermUnitsAndRates(t *testing.T) {
 	const inv = "invoice_01.golden.xml"
 	months, _, err := invoiceOf(ParseInvoice(replaceIn(t, inv, "<unidadTiempo>dias</unidadTiempo>", "<unidadTiempo> Meses </unidadTiempo>")))
@@ -452,7 +475,60 @@ func TestParseTermUnitsAndRates(t *testing.T) {
 	assert.Equal(t, 30, days.Payments[0].TermDays)
 	rate, _, err := invoiceOf(ParseInvoice(replaceIn(t, inv, "<tarifa>15</tarifa><baseImponible>100.00", "<tarifa>15.00</tarifa><baseImponible>100.00")))
 	require.NoError(t, err)
-	assert.Equal(t, 15, rate.Lines[0].TaxRate, "a tarifa written with decimals")
+	assert.Equal(t, VAT15, rate.Lines[0].VAT, "a tarifa written with decimals")
+
+	// Code 8 (differentiated) accepts any tarifa and keeps the printed VAT.
+	line15 := "<codigoPorcentaje>4</codigoPorcentaje><tarifa>15</tarifa><baseImponible>100.00</baseImponible><valor>15.00</valor>"
+	total15 := "<codigoPorcentaje>4</codigoPorcentaje><baseImponible>100.00</baseImponible><tarifa>15</tarifa><valor>15.00</valor>"
+	doc := replaceIn(t, inv, line15, "<codigoPorcentaje>8</codigoPorcentaje><tarifa>10</tarifa><baseImponible>100.00</baseImponible><valor>10.00</valor>")
+	doc = []byte(strings.Replace(string(doc), total15, "<codigoPorcentaje>8</codigoPorcentaje><baseImponible>100.00</baseImponible><tarifa>10</tarifa><valor>10.00</valor>", 1))
+	diff, err := ParseInvoice(doc)
+	require.NoError(t, err)
+	assert.Equal(t, VATDifferentiated, diff.Invoice.Lines[0].VAT)
+	assertDec(t, "10.00", diff.Totals.VATOf(VATDifferentiated))
+	assertDec(t, "10.00", diff.Totals.Lines[0].IVA)
+
+	// A tarifa is compared as a number: 12 equals 12.00.
+	twelve := strings.Replace(strings.Replace(line15, "<codigoPorcentaje>4<", "<codigoPorcentaje>2<", 1), "<tarifa>15<", "<tarifa>12.00<", 1)
+	got, _, err := invoiceOf(ParseInvoice(replaceIn(t, inv, line15, twelve)))
+	require.NoError(t, err)
+	assert.Equal(t, VAT12, got.Lines[0].VAT)
+}
+
+func TestParseInvoiceWithICEAndIRBPNR(t *testing.T) {
+	p, err := ParseInvoice(readFile(t, "read", "factura_ice_irbpnr.xml"))
+	require.NoError(t, err)
+	l := p.Invoice.Lines[0]
+	assert.Equal(t, VAT15, l.VAT)
+	assert.Equal(t, []string{"3 3051 10 10.00 1.00", "5 5001 0.02 1.00 0.02"}, taxesOf(l.OtherTaxes))
+	assert.Equal(t, LineTotals{Subtotal: dec("10.00"), VATBase: dec("11.00"), IVA: dec("1.65")}, p.Totals.Lines[0])
+	assertDec(t, "10.00", p.Totals.Subtotal)
+	assertDec(t, "11.00", p.Totals.VATBase(VAT15))
+	assertDec(t, "1.65", p.Totals.IVA)
+	assertDec(t, "12.67", p.Totals.Total)
+	require.Len(t, p.Totals.OtherTaxes, 2)
+	assert.Equal(t, TaxTotal{Kind: TaxICE, Code: "3051", Base: dec("10.00"), Amount: dec("1.00")}, p.Totals.OtherTaxes[0])
+	assert.Equal(t, TaxTotal{Kind: TaxIRBPNR, Code: "5001", Base: dec("1.00"), Amount: dec("0.02")}, p.Totals.OtherTaxes[1])
+	// Validate recomputes without ICE, so the printed payment also mismatches.
+	assert.Equal(t, []string{"lines[0].other_taxes line_other_tax_unsupported"}, problems(t, p.Invoice.Validate()))
+	validateXSD(t, invoiceXSD, readFile(t, "read", "factura_ice_irbpnr.xml"))
+}
+
+func taxesOf(taxes []LineTax) []string {
+	var out []string
+	for _, x := range taxes {
+		out = append(out, string(x.Kind)+" "+x.Code+" "+x.Rate.String()+" "+x.Base.StringFixed(2)+" "+x.Amount.StringFixed(2))
+	}
+	return out
+}
+
+// The printed ICE is read, never recomputed.
+func TestParseICEIsPrintedNotComputed(t *testing.T) {
+	doc := strings.Replace(string(readFile(t, "read", "factura_ice_irbpnr.xml")), "<valor>1.00</valor>", "<valor>1.07</valor>", 2)
+	p, err := ParseInvoice([]byte(doc))
+	require.NoError(t, err)
+	assertDec(t, "1.07", p.Invoice.Lines[0].OtherTaxes[0].Amount)
+	assertDec(t, "1.07", p.Totals.OtherTaxes[0].Amount)
 }
 
 func TestParseRimpeLegends(t *testing.T) {
@@ -496,8 +572,8 @@ func TestParseSupportNumberWithDashes(t *testing.T) {
 	doc := strings.ReplaceAll(string(readFile(t, "read", "retencion_100_latin1.xml")), "<numDocSustento>002001000004567</numDocSustento>", "<numDocSustento>002-001-000004567</numDocSustento>")
 	got, _, err := withholdingOf(ParseWithholding([]byte(doc)))
 	require.NoError(t, err)
-	assert.Equal(t, "002-001-000004567", got.Support.Number)
-	assert.Len(t, got.Lines, 2)
+	assert.Equal(t, "002-001-000004567", got.Supports[0].Number)
+	assert.Len(t, got.Supports[0].Lines, 2)
 }
 
 // The totals are the ones printed in the XML, even when the lines would
@@ -510,10 +586,11 @@ func TestParsePrintedTotals(t *testing.T) {
 	doc = []byte(strings.Replace(string(doc), "<totalDescuento>2.00</totalDescuento>", "<totalDescuento>2.10</totalDescuento>", 1))
 	doc = []byte(strings.Replace(string(doc), "<baseImponible>18.00</baseImponible><tarifa>0</tarifa><valor>0.00</valor></totalImpuesto>", "<baseImponible>18.02</baseImponible><tarifa>0</tarifa><valor>0.00</valor></totalImpuesto>", 1))
 	doc = []byte(strings.Replace(string(doc), "<baseImponible>100.00</baseImponible><tarifa>15</tarifa><valor>15.00</valor></totalImpuesto>", "<baseImponible>100.03</baseImponible><tarifa>15</tarifa><valor>15.04</valor></totalImpuesto>", 1))
+	doc = []byte(strings.Replace(string(doc), "<totalSinImpuestos>118.00</totalSinImpuestos>", "<totalSinImpuestos>118.07</totalSinImpuestos>", 1))
 	p, err := ParseInvoice(doc)
 	require.NoError(t, err)
-	want := Totals{Subtotal0: dec("18.02"), Subtotal15: dec("100.03"), Discount: dec("2.10"), IVA: dec("15.04"), Total: dec("133.01"),
-		Lines: []LineTotals{{Subtotal: dec("100.01"), IVA: dec("14.99")}, {Subtotal: dec("18.00"), IVA: dec("0.00")}}}
+	want := Totals{Subtotal: dec("118.07"), VAT: []VATTotal{{Code: VAT0, Base: dec("18.02"), Amount: dec("0.00")}, {Code: VAT15, Base: dec("100.03"), Amount: dec("15.04")}}, Discount: dec("2.10"), IVA: dec("15.04"), Total: dec("133.01"),
+		Lines: []LineTotals{{Subtotal: dec("100.01"), VATBase: dec("100.01"), IVA: dec("14.99")}, {Subtotal: dec("18.00"), VATBase: dec("18.00"), IVA: dec("0.00")}}}
 	assert.JSONEq(t, asJSON(t, want), asJSON(t, p.Totals))
 	assert.Equal(t, "133", p.Invoice.Totals().Total.String(), "the lines still compute their own")
 
@@ -521,10 +598,11 @@ func TestParsePrintedTotals(t *testing.T) {
 	ncDoc := replaceIn(t, cn, "<valorModificacion>133.00</valorModificacion>", "<valorModificacion>133.02</valorModificacion>")
 	ncDoc = []byte(strings.Replace(string(ncDoc), "<baseImponible>100.00</baseImponible><valor>15.00</valor></totalImpuesto>", "<baseImponible>100.00</baseImponible><valor>15.02</valor></totalImpuesto>", 1))
 	ncDoc = []byte(strings.Replace(string(ncDoc), "<descuento>0.00</descuento>", "<descuento>0.50</descuento>", 1))
+	ncDoc = []byte(strings.Replace(string(ncDoc), "<totalSinImpuestos>118.00</totalSinImpuestos>", "<totalSinImpuestos>118.09</totalSinImpuestos>", 1))
 	pn, err := ParseCreditNote(ncDoc)
 	require.NoError(t, err)
-	wantNC := Totals{Subtotal0: dec("18.00"), Subtotal15: dec("100.00"), Discount: dec("2.50"), IVA: dec("15.02"), Total: dec("133.02"),
-		Lines: []LineTotals{{Subtotal: dec("100.00"), IVA: dec("15.00")}, {Subtotal: dec("18.00"), IVA: dec("0.00")}}}
+	wantNC := Totals{Subtotal: dec("118.09"), VAT: []VATTotal{{Code: VAT0, Base: dec("18.00"), Amount: dec("0.00")}, {Code: VAT15, Base: dec("100.00"), Amount: dec("15.02")}}, Discount: dec("2.50"), IVA: dec("15.02"), Total: dec("133.02"),
+		Lines: []LineTotals{{Subtotal: dec("100.00"), VATBase: dec("100.00"), IVA: dec("15.00")}, {Subtotal: dec("18.00"), VATBase: dec("18.00"), IVA: dec("0.00")}}}
 	assert.JSONEq(t, asJSON(t, wantNC), asJSON(t, pn.Totals))
 }
 
@@ -594,34 +672,33 @@ func TestParseEnvelopeState(t *testing.T) {
 	})
 }
 
-// Only VAT 0 % and 15 % are read (v0.1.0): any other tax, on a line or in the
-// totals, is an error instead of a silent loss.
+// ICE and IRBPNR are read; any other tax code, on a line or in the totals, is
+// an error instead of a silent loss, and a VAT code must agree with its tarifa.
 func TestParseRejectsOtherTaxes(t *testing.T) {
 	const inv, cn = "invoice_01.golden.xml", "credit_note_04.golden.xml"
 	line15 := "<impuesto><codigo>2</codigo><codigoPorcentaje>4</codigoPorcentaje><tarifa>15</tarifa><baseImponible>100.00</baseImponible><valor>15.00</valor></impuesto>"
 	total15 := "<totalImpuesto><codigo>2</codigo><codigoPorcentaje>4</codigoPorcentaje><baseImponible>100.00</baseImponible><tarifa>15</tarifa><valor>15.00</valor></totalImpuesto>"
 	ncTotal15 := "<totalImpuesto><codigo>2</codigo><codigoPorcentaje>4</codigoPorcentaje><baseImponible>100.00</baseImponible><valor>15.00</valor></totalImpuesto>"
+	const unread = "tiene un impuesto que esta versión no lee: "
 	cases := []struct {
 		name, doc, old, new, want string
 	}{
-		{"ICE on a line", inv, line15, line15 + "<impuesto><codigo>3</codigo><codigoPorcentaje>3011</codigoPorcentaje><tarifa>7</tarifa><baseImponible>100.00</baseImponible><valor>7.00</valor></impuesto>",
-			`no se pudo leer la factura: un ítem tiene un impuesto que no es IVA 0 % ni 15 %: "3/3011"`},
-		{"IRBPNR on a line", inv, line15, line15 + "<impuesto><codigo>5</codigo><codigoPorcentaje>5001</codigoPorcentaje><tarifa>0</tarifa><baseImponible>1.00</baseImponible><valor>0.02</valor></impuesto>",
-			`no se pudo leer la factura: un ítem tiene un impuesto que no es IVA 0 % ni 15 %: "5/5001"`},
-		{"VAT 12 % on a line", inv, line15, strings.Replace(strings.Replace(line15, "<codigoPorcentaje>4<", "<codigoPorcentaje>2<", 1), "<tarifa>15<", "<tarifa>12<", 1),
-			`no se pudo leer la factura: un ítem tiene un impuesto que no es IVA 0 % ni 15 %: "2/2"`},
-		{"VAT exento on a line", inv, line15, strings.Replace(strings.Replace(line15, "<codigoPorcentaje>4<", "<codigoPorcentaje>7<", 1), "<tarifa>15<", "<tarifa>0<", 1),
-			`no se pudo leer la factura: un ítem tiene un impuesto que no es IVA 0 % ni 15 %: "2/7"`},
+		{"code 6 on a line", inv, line15, line15 + "<impuesto><codigo>6</codigo><codigoPorcentaje>1</codigoPorcentaje><tarifa>1</tarifa><baseImponible>100.00</baseImponible><valor>1.00</valor></impuesto>",
+			`no se pudo leer la factura: un ítem ` + unread + `"6/1"`},
+		{"an item with only an ICE has no VAT", inv, line15, strings.Replace(line15, "<codigo>2<", "<codigo>3<", 1),
+			`no se pudo leer la factura: un ítem no tiene IVA`},
+		{"a percentage 9 under tax 2", inv, line15, strings.Replace(line15, "<codigoPorcentaje>4<", "<codigoPorcentaje>9<", 1),
+			`no se pudo leer la factura: un ítem ` + unread + `"2/9"`},
 		{"two VATs on a line", inv, line15, line15 + line15, "no se pudo leer la factura: un ítem tiene más de un IVA"},
 		{"a tarifa that does not match its code", inv, line15, strings.Replace(line15, "<tarifa>15<", "<tarifa>12<", 1), `no se pudo leer la factura: la tarifa de IVA no es válida: "12"`},
-		{"ICE in the totals", inv, total15, total15 + "<totalImpuesto><codigo>3</codigo><codigoPorcentaje>3011</codigoPorcentaje><baseImponible>100.00</baseImponible><valor>7.00</valor></totalImpuesto>",
-			`no se pudo leer la factura: el comprobante tiene un impuesto que no es IVA 0 % ni 15 %: "3/3011"`},
-		{"VAT 5 % in the totals", inv, total15, strings.Replace(total15, "<codigoPorcentaje>4<", "<codigoPorcentaje>5<", 1),
-			`no se pudo leer la factura: el comprobante tiene un impuesto que no es IVA 0 % ni 15 %: "2/5"`},
-		{"ICE on a credit note line", cn, line15, line15 + "<impuesto><codigo>3</codigo><codigoPorcentaje>3011</codigoPorcentaje><tarifa>7</tarifa><baseImponible>100.00</baseImponible><valor>7.00</valor></impuesto>",
-			`no se pudo leer la nota de crédito: un ítem tiene un impuesto que no es IVA 0 % ni 15 %: "3/3011"`},
-		{"VAT 8 % in the credit note totals", cn, ncTotal15, strings.Replace(ncTotal15, "<codigoPorcentaje>4<", "<codigoPorcentaje>8<", 1),
-			`no se pudo leer la nota de crédito: el comprobante tiene un impuesto que no es IVA 0 % ni 15 %: "2/8"`},
+		{"code 6 in the totals", inv, total15, total15 + "<totalImpuesto><codigo>6</codigo><codigoPorcentaje>1</codigoPorcentaje><baseImponible>100.00</baseImponible><valor>7.00</valor></totalImpuesto>",
+			`no se pudo leer la factura: el comprobante ` + unread + `"6/1"`},
+		{"an unknown VAT percentage in the totals", inv, total15, strings.Replace(total15, "<codigoPorcentaje>4<", "<codigoPorcentaje>9<", 1),
+			`no se pudo leer la factura: el comprobante ` + unread + `"2/9"`},
+		{"code 6 on a credit note line", cn, line15, line15 + "<impuesto><codigo>6</codigo><codigoPorcentaje>1</codigoPorcentaje><tarifa>7</tarifa><baseImponible>100.00</baseImponible><valor>7.00</valor></impuesto>",
+			`no se pudo leer la nota de crédito: un ítem ` + unread + `"6/1"`},
+		{"an unknown VAT percentage in the credit note totals", cn, ncTotal15, strings.Replace(ncTotal15, "<codigoPorcentaje>4<", "<codigoPorcentaje>9<", 1),
+			`no se pudo leer la nota de crédito: el comprobante ` + unread + `"2/9"`},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -642,9 +719,168 @@ func TestParseWithholdingV100WithoutSupportDate(t *testing.T) {
 	doc := strings.ReplaceAll(string(readFile(t, "read", "retencion_100_latin1.xml")), "<fechaEmisionDocSustento>03/03/2025</fechaEmisionDocSustento>", "")
 	got, _, err := withholdingOf(ParseWithholding([]byte(doc)))
 	require.NoError(t, err)
-	assert.True(t, got.Support.IssueDate.IsZero())
-	assert.Equal(t, "002-001-000004567", got.Support.Number)
+	assert.True(t, got.Supports[0].IssueDate.IsZero())
+	assert.Equal(t, "002-001-000004567", got.Supports[0].Number)
 	bad := strings.Replace(string(readFile(t, "read", "retencion_100_latin1.xml")), "<fechaEmisionDocSustento>03/03/2025", "<fechaEmisionDocSustento>2025-03-03", 1)
 	_, err = ParseWithholding([]byte(bad))
 	require.EqualError(t, err, `no se pudo leer la retención: la fecha no es válida: "2025-03-03"`)
+}
+
+func TestParseInvoiceWithTip(t *testing.T) {
+	p, err := ParseInvoice(readFile(t, "read", "factura_propina.xml"))
+	require.NoError(t, err)
+	assertDec(t, "5.00", p.Invoice.Tip)
+	assertDec(t, "5.00", p.Totals.Tip)
+	assertDec(t, "133.00", p.Totals.Total.Sub(p.Totals.Tip))
+	assertDec(t, "138.00", p.Totals.Total)
+	validateXSD(t, invoiceXSD, readFile(t, "read", "factura_propina.xml"))
+}
+
+func TestParseInvoiceEmptyTipIsZero(t *testing.T) {
+	for name, repl := range map[string]string{"empty": "<propina></propina>", "absent": ""} {
+		t.Run(name, func(t *testing.T) {
+			x := strings.Replace(string(readFile(t, "read", "factura_propina.xml")), "<propina>5.00</propina>", repl, 1)
+			p, err := ParseInvoice([]byte(x))
+			require.NoError(t, err)
+			assertDec(t, "0", p.Invoice.Tip)
+			assertDec(t, "0", p.Totals.Tip)
+		})
+	}
+}
+
+// A 2.0.0 07 with two support documents reads both, lines inside each.
+func TestParseWithholdingTwoSupportDocuments(t *testing.T) {
+	got, _, err := withholdingOf(ParseWithholding(readFile(t, "authorized", "withholding_07_two_supports.xml")))
+	require.NoError(t, err)
+	require.Len(t, got.Supports, 2)
+	assert.Equal(t, "001-001-000000123", got.Supports[0].Number)
+	assert.Equal(t, "001-001-000000124", got.Supports[1].Number)
+	assert.Len(t, got.Supports[0].Lines, 2)
+	require.Len(t, got.Supports[1].Lines, 1)
+	assertDec(t, "1.00", got.Supports[1].Lines[0].Amount)
+	assertDec(t, "56.00", got.Supports[1].Total)
+	require.Len(t, got.Supports[1].Taxes, 1)
+	assert.Equal(t, "2", got.Supports[1].Taxes[0].Code)
+	assertDec(t, "50.00", got.Supports[1].Subtotal())
+}
+
+// In a 1.0.0 07 the taxes group by support document in order of appearance.
+func TestParseWithholdingV100SeveralSupportDocuments(t *testing.T) {
+	got, _, err := withholdingOf(ParseWithholding(readFile(t, "read", "retencion_100_dos_sustentos.xml")))
+	require.NoError(t, err)
+	require.Len(t, got.Supports, 2)
+	assert.Equal(t, "001-001-000000123", got.Supports[0].Number)
+	assert.Equal(t, "001-001-000000124", got.Supports[1].Number)
+	require.Len(t, got.Supports[0].Lines, 2)
+	assert.Equal(t, "303", got.Supports[0].Lines[0].Code)
+	assert.Equal(t, WithholdingIVA, got.Supports[0].Lines[1].Tax)
+	require.Len(t, got.Supports[1].Lines, 1)
+	assert.Equal(t, "312", got.Supports[1].Lines[0].Code)
+	assert.Empty(t, got.Supports[0].Taxes)
+	// Same number, another type: a different support document.
+	x := strings.Replace(string(readFile(t, "read", "retencion_100_dos_sustentos.xml")),
+		"<codDocSustento>01</codDocSustento>\n      <numDocSustento>001001000000124", "<codDocSustento>03</codDocSustento>\n      <numDocSustento>001001000000123", 1)
+	got, _, err = withholdingOf(ParseWithholding([]byte(x)))
+	require.NoError(t, err)
+	require.Len(t, got.Supports, 2)
+	assert.Equal(t, DocType("03"), got.Supports[1].DocType)
+}
+
+// ICE and IRBPNR of a 2.0.0 support document are read but never validate.
+// The ICE sits between two VAT entries, so the assertions pin its index and
+// show the VAT entries around it still validate.
+func TestParseWithholdingSupportICE(t *testing.T) {
+	const vatEnd = "</impuestoDocSustento>"
+	x := strings.Replace(string(readFile(t, "authorized", "withholding_07.xml")), vatEnd,
+		vatEnd+"<impuestoDocSustento><codImpuestoDocSustento>3</codImpuestoDocSustento><codigoPorcentaje>3011</codigoPorcentaje><baseImponible>5.00</baseImponible><tarifa>10</tarifa><valorImpuesto>0.50</valorImpuesto></impuestoDocSustento>", 1)
+	got, _, err := withholdingOf(ParseWithholding([]byte(x)))
+	require.NoError(t, err)
+	s := got.Supports[0]
+	require.Len(t, s.Taxes, 3)
+	assert.Equal(t, TaxVAT, s.Taxes[0].Kind)
+	assert.Equal(t, TaxICE, s.Taxes[1].Kind)
+	assert.Equal(t, TaxVAT, s.Taxes[2].Kind)
+	assertDec(t, "0.50", s.Taxes[1].Amount)
+	orig, _, err := withholdingOf(ParseWithholding(readFile(t, "authorized", "withholding_07.xml")))
+	require.NoError(t, err)
+	assert.True(t, s.Subtotal().Equal(orig.Supports[0].Subtotal()), "ICE is not in the subtotal")
+	probs := problems(t, got.Validate())
+	assert.Contains(t, probs, "supports[0].taxes[1] support_tax_invalid")
+	assert.NotContains(t, probs, "supports[0].taxes[0] support_tax_invalid", "the VAT entries still validate")
+	assert.NotContains(t, probs, "supports[0].taxes[2] support_tax_invalid", "the VAT entries still validate")
+}
+
+// In a 1.0.0 07 the same type and number with two different dates is one
+// support document and the date of its first appearance is kept. This is
+// deliberate: the 1.0.0 schema repeats the date per tax, and the first one
+// wins rather than rejecting the document.
+func TestParseWithholdingV100SameSupportTwoDates(t *testing.T) {
+	x := strings.Replace(string(readFile(t, "read", "retencion_100_dos_sustentos.xml")),
+		"<numDocSustento>001001000000124</numDocSustento>", "<numDocSustento>001001000000123</numDocSustento>", 1)
+	// Three taxes of one document with three dates: 03/03, 04/03 and 05/03.
+	const last = "<fechaEmisionDocSustento>03/03/2025<"
+	require.Contains(t, x, last)
+	i := strings.LastIndex(x, last)
+	x = x[:i] + "<fechaEmisionDocSustento>05/03/2025<" + x[i+len(last):]
+	got, _, err := withholdingOf(ParseWithholding([]byte(x)))
+	require.NoError(t, err)
+	require.Len(t, got.Supports, 1)
+	assert.Equal(t, ecDate(2025, 3, 3), got.Supports[0].IssueDate, "03/03/2025 appears first; the later dates are dropped")
+	assert.Len(t, got.Supports[0].Lines, 3)
+}
+
+func TestParseWithholdingUnreadTaxes(t *testing.T) {
+	doc := string(readFile(t, "authorized", "withholding_07.xml"))
+	for name, c := range map[string][2]string{
+		"support tax 6":   {"<codImpuestoDocSustento>2</codImpuestoDocSustento>", "<codImpuestoDocSustento>6</codImpuestoDocSustento>"},
+		"withholding ISD": {"<retencion><codigo>1</codigo>", "<retencion><codigo>6</codigo>"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.Contains(t, doc, c[0])
+			_, err := ParseWithholding([]byte(strings.Replace(doc, c[0], c[1], 1)))
+			require.Error(t, err)
+		})
+	}
+}
+
+// A 2.0.0 withholding another system wrote: a foreign supplier of kind 02
+// and three support documents, the last with a payment abroad.
+func TestParseWithholdingForeign(t *testing.T) {
+	got, info, err := withholdingOf(ParseWithholding(readFile(t, "read", "retencion_200_tres_sustentos.xml")))
+	require.NoError(t, err)
+	require.NotNil(t, info)
+	assert.Equal(t, Party{IDType: IDForeign, ID: "X-99887766", Name: "PROVEEDOR DEL EXTERIOR LLC"}, got.Supplier)
+	assert.Equal(t, SupplierCompany, got.SupplierKind)
+	require.Len(t, got.Supports, 3)
+	assert.Equal(t, []string{"001-002-000000123", "001-002-000000124", "001-001-000000001"},
+		[]string{got.Supports[0].Number, got.Supports[1].Number, got.Supports[2].Number})
+	assert.Nil(t, got.Supports[0].ForeignPayment)
+	assert.Nil(t, got.Supports[1].ForeignPayment)
+	assert.Equal(t, &ForeignPayment{Regime: RegimeGeneral, Country: "110", DoubleTaxTreaty: false, SubjectToWithholding: true, PreferentialRegime: false},
+		got.Supports[2].ForeignPayment)
+	assert.Equal(t, DocForeignVoucher, got.Supports[2].DocType)
+}
+
+// The fixture is a valid 2.0.0 receipt: its inner document passes the XSD.
+func TestParseWithholdingForeignFixtureValidatesAgainstXSD(t *testing.T) {
+	doc := string(readFile(t, "read", "retencion_200_tres_sustentos.xml"))
+	_, rest, ok := strings.Cut(doc, "<![CDATA[")
+	require.True(t, ok)
+	inner, _, ok := strings.Cut(rest, "]]>")
+	require.True(t, ok)
+	validateXSD(t, withholdingXSD, []byte(inner))
+}
+
+// The payment-abroad flags read as written: SI is true, NO or absent is
+// false, with the treaty and the preferential regime set.
+func TestParseForeignPaymentFlags(t *testing.T) {
+	doc := strings.NewReplacer(
+		"<aplicConvDobTrib>NO</aplicConvDobTrib><pagExtSujRetNorLeg>SI</pagExtSujRetNorLeg><pagoRegFis>NO</pagoRegFis>",
+		"<aplicConvDobTrib>SI</aplicConvDobTrib><pagoRegFis>SI</pagoRegFis>",
+		"<tipoRegi>01</tipoRegi>", "<tipoRegi>03</tipoRegi>",
+	).Replace(string(readGolden(t, "withholding_07_foreign.golden.xml")))
+	got, _, err := withholdingOf(ParseWithholding([]byte(doc)))
+	require.NoError(t, err)
+	assert.Equal(t, &ForeignPayment{Regime: RegimePreferential, Country: "110", DoubleTaxTreaty: true, SubjectToWithholding: false, PreferentialRegime: true},
+		got.Supports[0].ForeignPayment)
 }

@@ -19,16 +19,16 @@ func TestReissuePlan(t *testing.T) {
 	cases := []struct {
 		name string
 		in   []Message
-		want Plan
+		want Reissue
 	}{
-		{"no messages", nil, Plan{}},
-		{"45 sequential registered", msgs("45"), Plan{NewSequential: true, NewKey: true}},
-		{"58 key does not match", msgs("58"), Plan{NewKey: true}},
-		{"65 sent too late", msgs("65"), Plan{NewKey: true}},
-		{"67 invalid date", msgs("67"), Plan{NewKey: true}},
-		{"other codes keep key and sequential", msgs("35", "39", "43", "52", "59", "70", "999"), Plan{}},
-		{"the strongest wins in any order", msgs("58", "35", "45"), Plan{NewSequential: true, NewKey: true}},
-		{"spaces around the code", []Message{{Identifier: " 65 "}}, Plan{NewKey: true}},
+		{"no messages", nil, Reissue{}},
+		{"45 sequential registered", msgs("45"), Reissue{NewSequential: true, NewKey: true}},
+		{"58 key does not match", msgs("58"), Reissue{NewKey: true}},
+		{"65 sent too late", msgs("65"), Reissue{NewKey: true}},
+		{"67 invalid date", msgs("67"), Reissue{NewKey: true}},
+		{"other codes keep key and sequential", msgs("35", "39", "43", "52", "59", "70", "999"), Reissue{}},
+		{"the strongest wins in any order", msgs("58", "35", "45"), Reissue{NewSequential: true, NewKey: true}},
+		{"spaces around the code", []Message{{Identifier: " 65 "}}, Reissue{NewKey: true}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

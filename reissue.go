@@ -2,10 +2,10 @@ package sri
 
 import "strings"
 
-// Plan says what a rejected document needs to be sent again. The rule of the
+// Reissue says what a rejected document needs to be sent again. The rule of the
 // SRI ficha técnica (version 2.34, §5.10) is the same access key and the same
-// sequential; Plan marks the exceptions.
-type Plan struct {
+// sequential; Reissue marks the exceptions.
+type Reissue struct {
 	// NewSequential: the sequential is already taken; a new number means a
 	// new access key too.
 	NewSequential bool
@@ -17,8 +17,8 @@ type Plan struct {
 // (sequential registered) needs a new sequential and a new key; 58 (key does
 // not match), 65 (sent too late) and 67 (invalid date) need a new key; any
 // other code keeps both.
-func ReissuePlan(messages []Message) Plan {
-	var plan Plan
+func ReissuePlan(messages []Message) Reissue {
+	var plan Reissue
 	for _, m := range messages {
 		switch strings.TrimSpace(m.Identifier) {
 		case "45":

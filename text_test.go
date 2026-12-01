@@ -8,11 +8,12 @@ import (
 )
 
 func TestTextLimitsAreTheXSDOnes(t *testing.T) {
-	assert.Equal(t, 300, maxTextLen)
-	assert.Equal(t, 25, maxCodeLen)
+	assert.Equal(t, 300, MaxTextLen)
+	assert.Equal(t, 25, MaxCodeLen)
+	assert.Equal(t, 20, MaxIDLen)
 }
 
-func TestXMLText(t *testing.T) {
+func TestTruncateText(t *testing.T) {
 	tests := []struct {
 		name, in string
 		max      int
@@ -25,10 +26,12 @@ func TestXMLText(t *testing.T) {
 		{"a cut that ends in a space is trimmed", "abc def", 4, "abc"},
 		{"code capped at 25", strings.Repeat("C", 30), 25, strings.Repeat("C", 25)},
 		{"empty stays empty", " \n ", 300, ""},
+		{"a negative cap gives an empty text", "abc", -1, ""},
+		{"a zero cap gives an empty text", "abc", 0, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, xmlText(tt.in, tt.max))
+			assert.Equal(t, tt.want, TruncateText(tt.in, tt.max))
 		})
 	}
 }

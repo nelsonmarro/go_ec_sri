@@ -3,6 +3,7 @@ package ride
 import (
 	"io"
 	"strconv"
+	"strings"
 
 	"github.com/johnfercher/maroto/v2/pkg/components/col"
 	"github.com/johnfercher/maroto/v2/pkg/components/row"
@@ -40,6 +41,7 @@ func Invoice(w io.Writer, authorizedXML []byte, opts Options) error {
 		partyBlock(inv.Buyer, inv.Header.IssueDate, ""),
 		itemsTable(inv.Lines, p.Totals.Lines),
 		invoiceTotalsBlock(inv.Payments, totalsRows(p.Totals)),
+		additionalInfoRows(inv.Additional),
 	)
 }
 
@@ -84,56 +86,116 @@ func itemsTable(lines []sri.Line, totals []sri.LineTotals) []core.Row {
 	return rows
 }
 
-// totalsRows returns the label/amount pairs of the totals block: the 15 % and
-// 0 % subtotals (0 % also when nothing is taxed), the discount, the VAT and
-// the grand total.
+// vatRows is the order and the labels of the VAT rows: the subtotal label and
+// the IVA label ("" when the code has no VAT row).
+var vatRows = []struct {
+	code     sri.VATCode
+	subtotal string
+	iva      string
+}{
+	{sri.VAT15, "Subtotal 15 %", "IVA 15 %"},
+	{sri.VAT14, "Subtotal 14 %", "IVA 14 %"},
+	{sri.VAT13, "Subtotal 13 %", "IVA 13 %"},
+	{sri.VAT12, "Subtotal 12 %", "IVA 12 %"},
+	{sri.VAT5, "Subtotal 5 %", "IVA 5 %"},
+	{sri.VAT0, "Subtotal 0 %", ""},
+	{sri.VATNotSubject, "Subtotal no objeto de IVA", ""},
+	{sri.VATExempt, "Subtotal exento de IVA", ""},
+	{sri.VATDifferentiated, "Subtotal tarifa especial", "IVA tarifa especial"},
+}
+
+// totalsRows returns the label/amount pairs of the totals block, with the
+// printed amounts: a subtotal per VAT code the receipt has, the subtotal
+// without taxes, the discount, ICE and IRBPNR when present, the IVA of each
+// code with a positive rate and the grand total.
 func totalsRows(t sri.Totals) [][2]string {
 	var rows [][2]string
-	if !t.Subtotal15.IsZero() {
-		rows = append(rows, [2]string{"Subtotal 15 %", money(t.Subtotal15)})
+	has := func(c sri.VATCode) bool {
+		for _, v := range t.VAT {
+			if v.Code == c {
+				return true
+			}
+		}
+		return false
 	}
-	if !t.Subtotal0.IsZero() || t.Subtotal15.IsZero() {
-		rows = append(rows, [2]string{"Subtotal 0 %", money(t.Subtotal0)})
+	for _, r := range vatRows {
+		if has(r.code) {
+			rows = append(rows, [2]string{r.subtotal, money(t.VATBase(r.code))})
+		}
 	}
-	rows = append(rows, [2]string{"Descuento", money(t.Discount)})
-	if !t.Subtotal15.IsZero() {
-		rows = append(rows, [2]string{"IVA 15 %", money(t.IVA)})
+	rows = append(rows, [2]string{"Subtotal sin impuestos", money(t.Subtotal)}, [2]string{"Descuento", money(t.Discount)})
+	for _, k := range []struct {
+		kind  sri.TaxKind
+		label string
+	}{{sri.TaxICE, "ICE"}, {sri.TaxIRBPNR, "IRBPNR"}} {
+		var sum decimal.Decimal
+		found := false
+		for _, o := range t.OtherTaxes {
+			if o.Kind == k.kind {
+				sum, found = sum.Add(o.Amount), true
+			}
+		}
+		if found {
+			rows = append(rows, [2]string{k.label, money(sum)})
+		}
+	}
+	for _, r := range vatRows {
+		if r.iva != "" && has(r.code) {
+			rows = append(rows, [2]string{r.iva, money(t.VATOf(r.code))})
+		}
+	}
+	if !t.Tip.IsZero() {
+		rows = append(rows, [2]string{"Propina", money(t.Tip)})
 	}
 	return append(rows, [2]string{"VALOR TOTAL", money(t.Total)})
 }
 
-// paymentRows returns name, amount and term of each payment; an unknown code
-// keeps the raw code so it is never mislabeled.
+// paymentRows returns the code and name, amount and term of each payment, as
+// the Forma de pago / Valor table of annex 2 prints them: «01 - EFECTIVO». An
+// unknown code keeps the raw code so it is never mislabeled.
 func paymentRows(pays []sri.Payment) [][3]string {
 	names := sri.PaymentMethods()
 	var rows [][3]string
 	for _, p := range pays {
-		name, ok := names[p.Method]
-		if !ok {
-			name = p.Method
+		label := p.Method
+		if name, ok := names[p.Method]; ok {
+			label = p.Method + " - " + strings.ToUpper(name)
 		}
 		term := ""
 		if p.TermDays > 0 {
 			term = strconv.Itoa(p.TermDays) + " días"
 		}
-		rows = append(rows, [3]string{name, money(p.Amount), term})
+		rows = append(rows, [3]string{label, money(p.Amount), term})
 	}
 	return rows
 }
 
-// invoiceTotalsBlock puts the payment methods on the left and the totals on the right.
+// paymentLabelChars is the width of the Forma de pago column of the payments
+// table, in 7 pt capital letters.
+const paymentLabelChars = 42
+
+// invoiceTotalsBlock puts the Forma de pago / Valor table on the left and the
+// totals on the right.
 func invoiceTotalsBlock(pays []sri.Payment, totals [][2]string) []core.Row {
-	payments := paymentRows(pays)
-	left := []core.Component{text.New("FORMA DE PAGO", props.Text{Style: fontstyle.Bold, Size: 7, Top: 1, Left: 2})}
-	for i, p := range payments {
-		line := p[0] + "  " + p[1]
+	left := []core.Component{
+		text.New("Forma de pago", props.Text{Style: fontstyle.Bold, Size: 7, Top: 1, Left: 2}),
+		text.New("Valor", props.Text{Style: fontstyle.Bold, Size: 7, Top: 1, Align: align.Right, Right: 2}),
+	}
+	y := 6.0
+	for _, p := range paymentRows(pays) {
+		label := p[0]
 		if p[2] != "" {
-			line += "  (plazo: " + p[2] + ")"
+			label += " (plazo: " + p[2] + ")"
 		}
-		left = append(left, text.New(line, props.Text{Size: 7, Top: 6 + float64(i)*5, Left: 2}))
+		lines := wrapText(label, paymentLabelChars)
+		left = append(left, text.New(p[1], props.Text{Size: 7, Top: y, Align: align.Right, Right: 2}))
+		for i, l := range lines {
+			left = append(left, text.New(l, props.Text{Size: 7, Top: y + float64(i)*4, Left: 2}))
+		}
+		y += float64(len(lines))*4 + 1
 	}
 	height := float64(len(totals)) * 6
-	if min := 6 + float64(len(payments))*5 + 2; height < min {
+	if min := y + 2; height < min {
 		height = min
 	}
 	out := row.New(height)

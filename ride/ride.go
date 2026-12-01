@@ -1,5 +1,7 @@
 // Package ride draws the RIDE (representación impresa del documento
-// electrónico) of authorized invoices, credit notes and withholdings as PDF.
+// electrónico) of authorized invoices (01), purchase settlements (03), credit
+// notes (04), debit notes (05), delivery guides (06) and withholdings (07) as
+// PDF.
 //
 // The RIDE prints the amounts written in the authorized XML, never a
 // recomputation, and needs the <autorizacion> envelope: the authorization
@@ -11,8 +13,8 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	_ "image/jpeg" // registers the JPEG decoder for image.DecodeConfig
-	_ "image/png"  // registers the PNG decoder for image.DecodeConfig
+	_ "image/jpeg" // registers the JPEG decoder for image.Decode
+	_ "image/png"  // registers the PNG decoder for image.Decode
 	"io"
 	"strings"
 	"time"
@@ -78,8 +80,10 @@ func prepareLogo(b []byte) (core.Component, error) {
 	if len(b) == 0 {
 		return text.New("NO TIENE LOGO", props.Text{Style: fontstyle.Bold, Size: 16, Align: align.Center, Top: 10}), nil
 	}
-	_, format, err := image.DecodeConfig(bytes.NewReader(b))
-	if err != nil {
+	// Decode fully: a header that reads fine can still be truncated, and
+	// maroto would then draw a corrupted PDF or panic.
+	img, format, err := image.Decode(bytes.NewReader(b))
+	if err != nil || img == nil || (format != "png" && format != "jpeg") {
 		return nil, errors.New("el logo no es una imagen PNG o JPEG válida")
 	}
 	ext := extension.Png
@@ -120,23 +124,58 @@ func rimpeLegend(r sri.RimpeRegime) string {
 	return ""
 }
 
+// Character budgets of the wrapped lines. A 7 pt W is about 2.3 mm wide, so
+// the budgets are what fits when every glyph is that wide; normal text fills
+// less and the row just ends a little taller than needed, never overprinted.
+const (
+	issuerNameChars    = 32 // 8 pt bold in the issuer half of the page
+	issuerTradeChars   = 34 // 8 pt
+	issuerAddressChars = 38 // 7 pt
+	partyBoxChars      = 75 // 7 pt bold, full-width party box
+	partyBoxNarrow     = 60 // 7 pt bold, party box sharing the row with an extra
+)
+
+// wrapped places the lines of one entry starting at top, lineStep apart, and
+// returns the components and the top of the next entry, which is gap below the
+// last line.
+func wrapped(s string, width int, props7 props.Text, top, lineStep, gap float64) ([]core.Component, float64) {
+	lines := wrapText(s, width)
+	comps := make([]core.Component, len(lines))
+	for i, l := range lines {
+		p := props7
+		p.Top = top + float64(i)*lineStep
+		comps[i] = text.New(l, p)
+	}
+	return comps, top + float64(len(lines)-1)*lineStep + gap
+}
+
 // issuerHeader draws the issuer block and the authorization box shared by the
-// three receipts; only the title differs.
+// receipts; only the title differs. Each long text wraps and pushes the next
+// one down.
 func issuerHeader(h header) []core.Row {
 	is := h.issuer
 	obligado := "NO"
 	if is.KeepsAccounting {
 		obligado = "SI"
 	}
-	left := []core.Component{
-		h.logo,
-		text.New(is.BusinessName, props.Text{Style: fontstyle.Bold, Size: 8, Top: 40}),
-		text.New(is.TradeName, props.Text{Size: 8, Top: 45}),
-		text.New("Dirección Matriz: "+is.MainAddress, props.Text{Size: 7, Top: 52}),
-		text.New("Dirección Establecimiento: "+is.EstablishmentAddress, props.Text{Size: 7, Top: 58}),
-		text.New("OBLIGADO A LLEVAR CONTABILIDAD: "+obligado, props.Text{Size: 7, Top: 64}),
+	left := []core.Component{h.logo}
+	y := 40.0
+	for _, e := range []struct {
+		text  string
+		width int
+		p     props.Text
+		gap   float64
+	}{
+		{is.BusinessName, issuerNameChars, props.Text{Style: fontstyle.Bold, Size: 8}, 5},
+		{is.TradeName, issuerTradeChars, props.Text{Size: 8}, 7},
+		{"Dirección Matriz: " + is.MainAddress, issuerAddressChars, props.Text{Size: 7}, 6},
+		{"Dirección Sucursal: " + is.EstablishmentAddress, issuerAddressChars, props.Text{Size: 7}, 6},
+		{"OBLIGADO A LLEVAR CONTABILIDAD: " + obligado, issuerAddressChars, props.Text{Size: 7}, 6},
+	} {
+		var comps []core.Component
+		comps, y = wrapped(e.text, e.width, e.p, y, 4, e.gap)
+		left = append(left, comps...)
 	}
-	y := 70.0
 	if is.SpecialTaxpayerNumber != "" {
 		left = append(left, text.New("Contribuyente Especial Nro.: "+is.SpecialTaxpayerNumber, props.Text{Size: 7, Top: y}))
 		y += 5
@@ -147,9 +186,10 @@ func issuerHeader(h header) []core.Row {
 	}
 	if legend := rimpeLegend(is.Rimpe); legend != "" {
 		left = append(left, text.New(legend, props.Text{Size: 7, Top: y}))
+		y += 5
 	}
 	return []core.Row{
-		row.New(92).Add(
+		row.New(max(92, y+2)).Add(
 			col.New(6).Add(left...),
 			col.New(6).WithStyle(cellBorder).Add(
 				text.New("R.U.C.: "+is.RUC, props.Text{Style: fontstyle.Bold, Size: 10, Top: 3, Left: 2}),
@@ -169,22 +209,41 @@ func issuerHeader(h header) []core.Row {
 	}
 }
 
-// partyBlock draws the buyer or supplier box.
+// partyBlock draws the buyer or supplier box: name, identification, issue
+// date and, when the party has one, the address. Long texts wrap and the box
+// grows with them.
 func partyBlock(p sri.Party, issueDate time.Time, extra string) []core.Row {
-	left := col.New(12)
+	left, width, normalWidth := col.New(12), partyBoxChars, partyBoxChars+5
 	if extra != "" {
-		left = col.New(8)
+		left, width, normalWidth = col.New(8), partyBoxNarrow, partyBoxNarrow+2
 	}
-	left.Add(
-		text.New("Razón Social / Nombres y Apellidos: "+p.Name, props.Text{Style: fontstyle.Bold, Size: 7, Top: 2, Left: 2}),
-		text.New("Identificación: "+p.ID, props.Text{Size: 7, Top: 8, Left: 2}),
-		text.New("Fecha Emisión: "+formatDate(issueDate), props.Text{Size: 7, Top: 14, Left: 2}),
-	)
+	entries := []struct {
+		text  string
+		width int
+		p     props.Text
+	}{
+		{"Razón Social / Nombres y Apellidos: " + p.Name, width, props.Text{Style: fontstyle.Bold, Size: 7, Left: 2}},
+		{"Identificación: " + p.ID, normalWidth, props.Text{Size: 7, Left: 2}},
+		{"Fecha Emisión: " + formatDate(issueDate), normalWidth, props.Text{Size: 7, Left: 2}},
+	}
+	if p.Address != "" {
+		entries = append(entries, struct {
+			text  string
+			width int
+			p     props.Text
+		}{"Dirección: " + p.Address, normalWidth, props.Text{Size: 7, Left: 2}})
+	}
+	y := 2.0
+	for _, e := range entries {
+		var comps []core.Component
+		comps, y = wrapped(e.text, e.width, e.p, y, 4, 6)
+		left.Add(comps...)
+	}
 	cols := []core.Col{left}
 	if extra != "" {
 		cols = append(cols, col.New(4).Add(text.New(extra, props.Text{Size: 7, Top: 8})))
 	}
-	return []core.Row{row.New(20).WithStyle(cellBorder).Add(cols...)}
+	return []core.Row{row.New(max(20, y)).WithStyle(cellBorder).Add(cols...)}
 }
 
 // render builds the document and writes it to w only when it is complete, so
@@ -193,10 +252,15 @@ func render(w io.Writer, what string, rows ...[]core.Row) error {
 	cfg := config.NewBuilder().WithPageSize(pagesize.A4).WithOrientation(orientation.Vertical).
 		WithLeftMargin(10).WithRightMargin(10).WithTopMargin(10).Build()
 	m := maroto.New(cfg)
-	for i, r := range rows {
-		if i > 0 {
+	first := true
+	for _, r := range rows {
+		if len(r) == 0 {
+			continue // an empty block (e.g. no additional fields) leaves no gap
+		}
+		if !first {
 			m.AddRow(2)
 		}
+		first = false
 		m.AddRows(r...)
 	}
 	doc, err := m.Generate()

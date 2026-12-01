@@ -13,9 +13,10 @@ const (
 	FixSignature FixIn = "signature"
 	// FixEmissionPoint: the emission point or its sequential.
 	FixEmissionPoint FixIn = "emission_point"
-	// FixBuyer: the buyer of an invoice or credit note.
+	// FixBuyer: the buyer of an invoice, credit note or debit note.
 	FixBuyer FixIn = "buyer"
-	// FixSupplier: the supplier (sujeto retenido) of a withholding.
+	// FixSupplier: the supplier of a withholding (sujeto retenido) or of a
+	// purchase settlement.
 	FixSupplier FixIn = "supplier"
 	// FixDocument: the document's own content, or the document it refers to
 	// (the invoice a credit note modifies, a withholding's support document).
@@ -148,12 +149,37 @@ var documentCatalog = map[DocType]map[string]rejectionEntry{
 		"64": {modifiedInvoiceTitle, modifiedInvoiceAdvice, FixDocument},
 		"68": {modifiedInvoiceTitle, modifiedInvoiceAdvice, FixDocument},
 	},
+	DocDebitNote: {
+		"59": {buyerTitle, debitNoteBuyerAdvice, FixBuyer},
+		"62": {buyerTitle, debitNoteBuyerAdvice, FixBuyer},
+		"69": {buyerTitle, debitNoteBuyerAdvice, FixBuyer},
+		"64": {debitNoteModifiedTitle, debitNoteModifiedAdvice, FixDocument},
+		"68": {debitNoteModifiedTitle, debitNoteModifiedAdvice, FixDocument},
+	},
+	DocPurchaseSettlement: {
+		"59": {"El SRI no encontró la identificación del proveedor", settlementSupplierAdvice, FixSupplier},
+		"62": {"La identificación del proveedor es incorrecta", settlementSupplierAdvice, FixSupplier},
+		"69": {"El RUC del proveedor no existe en el SRI", settlementSupplierAdvice, FixSupplier},
+		// Like an invoice, a settlement refers to no document the caller writes.
+		"64": {"El SRI no reconoce el documento relacionado", softwareAdvice, FixSupport},
+		"68": {"El SRI no reconoce el documento relacionado", softwareAdvice, FixSupport},
+	},
+	DocDeliveryGuide: {
+		"59": {guideCounterpartyTitle, guideCounterpartyAdvice, FixCounterparty},
+		"62": {guideCounterpartyTitle, guideCounterpartyAdvice, FixCounterparty},
+		"69": {guideCounterpartyTitle, guideCounterpartyAdvice, FixCounterparty},
+		"64": {guideSupportTitle, guideSupportAdvice, FixDocument},
+		"68": {guideSupportTitle, guideSupportAdvice, FixDocument},
+	},
 	DocWithholding: {
 		"59": {"El SRI no encontró la identificación del proveedor", supplierRUCAdvice, FixSupplier},
 		"62": {"La identificación del proveedor es incorrecta", supplierRUCAdvice, FixSupplier},
 		"69": {"El RUC del proveedor no existe en el SRI", supplierRUCAdvice, FixSupplier},
 		"64": {"El SRI no reconoce el tipo del documento del proveedor", "Revisa el tipo, el número y la fecha del documento del proveedor (documento de sustento) y emite la retención de nuevo.", FixDocument},
 		"68": {"El SRI no encontró el documento del proveedor", "Revisa el número y la fecha del documento del proveedor (documento de sustento) y emite la retención de nuevo.", FixDocument},
+		// In a withholding the amounts that do not add up come from a
+		// percentage the SRI does not hold for the code, not from the software.
+		"52": {"Los valores de la retención no cuadran con el SRI", "Revisa el porcentaje del código de retención de cada línea: debe ser el que el SRI tiene para ese código. Corrígelo y emite la retención de nuevo.", FixDocument},
 	},
 }
 
@@ -162,14 +188,25 @@ const (
 	creditNoteBuyerAdvice = "Corrige la identificación del comprador y emite la nota de crédito de nuevo. Si la identificación está mal en la factura que modifica, anula esa factura en el portal del SRI."
 	modifiedInvoiceTitle  = "El SRI no reconoce la factura que modifica la nota de crédito"
 	modifiedInvoiceAdvice = "Revisa el número y la fecha de la factura que modifica y emite la nota de crédito de nuevo."
+
+	debitNoteBuyerAdvice     = "Corrige la identificación del comprador y emite la nota de débito de nuevo."
+	debitNoteModifiedTitle   = "El SRI no reconoce la factura que modifica la nota de débito"
+	debitNoteModifiedAdvice  = "Revisa el número y la fecha de la factura que modifica y emite la nota de débito de nuevo."
+	settlementSupplierAdvice = "Corrige la identificación del proveedor y emite la liquidación de compra de nuevo."
+	guideCounterpartyTitle   = "El SRI no reconoce la identificación del transportista o de un destinatario"
+	guideCounterpartyAdvice  = "Corrige la identificación del transportista o del destinatario y emite la guía de remisión de nuevo."
+	guideSupportTitle        = "El SRI no reconoce el documento de sustento del traslado"
+	guideSupportAdvice       = "Revisa el tipo, el número y la fecha del documento de sustento y emite la guía de remisión de nuevo."
 )
 
 // ExplainFor explains an SRI message of a document of type doc: like
 // Explain, but the identification codes (59, 62, 69) name the buyer of an
-// invoice or credit note (FixBuyer) or the supplier of a withholding
-// (FixSupplier), and the support document codes (64, 68) name the invoice a
-// credit note modifies or the supplier's document of a withholding. Any other
-// type or code gets Explain's explanation.
+// invoice, credit note or debit note (FixBuyer), the supplier of a withholding
+// or purchase settlement (FixSupplier), or the carrier or a recipient of a
+// delivery guide (FixCounterparty); the support document codes (64, 68) name
+// the invoice a note modifies, the supplier's document of a withholding or the
+// support of a guide; and code 52 on a withholding points at the percentage of
+// a withholding code. Any other type or code gets Explain's explanation.
 func ExplainFor(doc DocType, m Message) Explanation {
 	e := Explain(m)
 	if entry, ok := documentCatalog[doc][e.Code]; ok {

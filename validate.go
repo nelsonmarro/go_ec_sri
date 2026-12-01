@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/shopspring/decimal"
 )
@@ -23,9 +24,43 @@ const (
 	moneyPlaces    = 2
 )
 
-// tooManyDecimals reports whether d has more significant decimals than places
-// (trailing zeros do not count).
-func tooManyDecimals(d decimal.Decimal, places int32) bool { return !d.Equal(d.Round(places)) }
+// maxIntegerDigits is how many digits the integer part of an amount or a
+// quantity may have: the schemas take 14 digits with 2 decimals (money) and 18
+// with 6 (quantity and unit price), so 12 before the point in both cases.
+const maxIntegerDigits = 12
+
+// amountLimit is the first value that no longer fits: 10^12.
+var amountLimit = decimal.New(1, maxIntegerDigits)
+
+// tooManyDecimals reports whether d does not fit the schema field it is
+// printed in: it has more significant decimals than places (trailing zeros do
+// not count) or its integer part has more than 12 digits (totalDigits).
+func tooManyDecimals(d decimal.Decimal, places int32) bool {
+	return !d.Equal(d.Round(places)) || tooManyDigits(d)
+}
+
+// tooManyDigits reports whether the integer part of d has more than 12 digits.
+func tooManyDigits(d decimal.Decimal) bool { return d.Abs().GreaterThanOrEqual(amountLimit) }
+
+// Years the schemas accept in a date (pattern 20[0-9][0-9]).
+const (
+	minSchemaYear = 2000
+	maxSchemaYear = 2099
+)
+
+// validCalendarDate reports whether t is set and its calendar year, in its own
+// location, is one the schemas print (2000 to 2099).
+func validCalendarDate(t time.Time) bool {
+	if t.IsZero() {
+		return false
+	}
+	y, _, _ := t.Date()
+	return y >= minSchemaYear && y <= maxSchemaYear
+}
+
+// maxTermDays is the most days of a payment term the schemas take (plazo has
+// 14 digits).
+const maxTermDays = 99999999999999
 
 // paddedSequential completes a sequential of up to 9 digits with zeros.
 func paddedSequential(s string) string {
@@ -44,6 +79,14 @@ func (is Issuer) validate(v *validation) {
 	}
 	if normalizeText(is.MainAddress) == "" {
 		v.add("issuer.main_address", CodeIssuerAddressRequired)
+	}
+	for _, f := range []struct{ field, value string }{
+		{"business_name", is.BusinessName}, {"trade_name", is.TradeName},
+		{"main_address", is.MainAddress}, {"establishment_address", is.EstablishmentAddress},
+	} {
+		if textTooLong(f.value, MaxTextLen) {
+			v.add("issuer."+f.field, CodeTextTooLong)
+		}
 	}
 	if is.WithholdingAgentResolution != "" && !withholdingAgentResolution.MatchString(is.WithholdingAgentResolution) {
 		v.add("issuer.withholding_agent_resolution", CodeIssuerWithholdingAgentInvalid)
@@ -74,7 +117,7 @@ func (h Header) validate(v *validation, doc DocType, ruc string) {
 	if !sequentialDigits.MatchString(h.Sequential) || strings.Trim(h.Sequential, "0") == "" {
 		v.add("header.sequential", CodeHeaderSequentialInvalid)
 	}
-	if h.IssueDate.IsZero() {
+	if !validCalendarDate(h.IssueDate) {
 		v.add("header.issue_date", CodeHeaderIssueDateRequired)
 	}
 	if h.AccessKey == "" {
@@ -121,13 +164,19 @@ func (p Party) validate(v *validation, prefix, refuseFinalConsumer string) {
 	if normalizeText(p.Name) == "" {
 		v.add(prefix+".name", CodePartyNameRequired)
 	}
+	if textTooLong(p.Name, MaxTextLen) {
+		v.add(prefix+".name", CodeTextTooLong)
+	}
+	if textTooLong(p.Address, MaxTextLen) {
+		v.add(prefix+".address", CodeTextTooLong)
+	}
 	if e := strings.TrimSpace(p.Email); e != "" && !validEmail(e) {
 		v.add(prefix+".email", CodePartyEmailInvalid)
 	}
 }
 
 // validateLines checks the items of an invoice or credit note, and that
-// their computed base (the subtotals at 0 % and 15 %) is above zero. The
+// their computed base (the total of the subtotals) is above zero. The
 // total_zero check is skipped when an item already has an amount problem
 // (negative, or a discount above its value), so one cause is reported once.
 func validateLines(v *validation, lines []Line, totals Totals) {
@@ -161,18 +210,29 @@ func validateLines(v *validation, lines []Line, totals Totals) {
 			v.add(p+".discount", CodeLineDiscountExceeds)
 			amountsOK = false
 		}
-		if l.TaxRate != 0 && l.TaxRate != 15 {
-			v.add(p+".tax_rate", CodeLineTaxRateUnsupported)
+		if _, ok := l.VAT.Rate(); !ok {
+			v.add(p+".vat", CodeLineTaxRateUnsupported)
 		}
-		if textTooLong(l.Code, maxCodeLen) {
+		if len(l.OtherTaxes) > 0 {
+			v.add(p+".other_taxes", CodeLineOtherTaxUnsupported)
+		}
+		if textTooLong(l.Description, MaxTextLen) {
+			v.add(p+".description", CodeTextTooLong)
+		}
+		if textTooLong(l.Code, MaxCodeLen) {
 			v.add(p+".code", CodeTextTooLong)
 		}
-		if textTooLong(l.AuxCode, maxCodeLen) {
+		if textTooLong(l.AuxCode, MaxCodeLen) {
 			v.add(p+".aux_code", CodeTextTooLong)
 		}
 	}
-	if amountsOK && !totals.Subtotal0.Add(totals.Subtotal15).IsPositive() {
+	if amountsOK && !totals.Subtotal.IsPositive() {
 		v.add("lines", CodeTotalZero)
+	}
+	// The sums must fit the schema too: a line alone may fit and the total not.
+	if amountsOK && (tooManyDigits(totals.Subtotal) || tooManyDigits(totals.Discount) ||
+		tooManyDigits(totals.IVA) || tooManyDigits(totals.Total)) {
+		v.add("lines", CodeAmountTooManyDecimals)
 	}
 }
 
@@ -195,12 +255,14 @@ func validatePayments(v *validation, prefix string, payments []Payment, total de
 		if tooManyDecimals(p.Amount, moneyPlaces) {
 			v.add(fmt.Sprintf("%s[%d].amount", prefix, i), CodeAmountTooManyDecimals)
 		}
-		if p.TermDays < 0 {
+		if p.TermDays < 0 || p.TermDays > maxTermDays {
 			v.add(fmt.Sprintf("%s[%d].term_days", prefix, i), CodePaymentAmountInvalid)
 		}
 		sum = sum.Add(p.Amount)
 	}
-	if !sum.Equal(total) {
+	// The total is recomputed without the other taxes, so the mismatch would
+	// only repeat line_other_tax_unsupported.
+	if !sum.Equal(total) && !v.has(CodeLineOtherTaxUnsupported) {
 		v.add(prefix, CodePaymentsTotalMismatch)
 	}
 }
@@ -214,8 +276,18 @@ func validateAdditional(v *validation, fields []AdditionalField) {
 	}
 	for i, f := range fields {
 		name, value := normalizeText(f.Name), normalizeText(f.Value)
-		if name == "" || value == "" || textTooLong(name, maxTextLen) || textTooLong(value, maxTextLen) {
+		if name == "" || value == "" || textTooLong(name, MaxTextLen) || textTooLong(value, MaxTextLen) {
 			v.add(fmt.Sprintf("additional[%d]", i), CodeAdditionalFieldInvalid)
 		}
 	}
+}
+
+// has reports whether a problem with the code was already found.
+func (v *validation) has(code string) bool {
+	for _, e := range v.errs {
+		if e.Code == code {
+			return true
+		}
+	}
+	return false
 }

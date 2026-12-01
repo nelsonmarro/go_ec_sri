@@ -30,10 +30,12 @@ func validPaymentMethod(code string) bool {
 
 // sustentosByDoc is the sustento code (ATS tabla 5) each support document
 // accepts, from the DIMM 1.19.0 table IVA_SECUENCIALES_COMPROBANTES, rows 01
-// (invoice) and 02 (sales note).
+// (invoice), 02 (sales note), 03 (purchase settlement) and 15 (foreign voucher).
 var sustentosByDoc = map[DocType][]string{
-	DocInvoice:   {"01", "02", "03", "04", "05", "06", "07", "08", "09", "14", "15"},
-	DocSalesNote: {"02", "04", "05", "07", "08", "14", "15"},
+	DocInvoice:            {"01", "02", "03", "04", "05", "06", "07", "08", "09", "14", "15"},
+	DocSalesNote:          {"02", "04", "05", "07", "08", "14", "15"},
+	DocPurchaseSettlement: {"01", "02", "03", "04", "05", "06", "07", "08", "14", "15"},
+	DocForeignVoucher:     {"02", "04", "05", "07", "15"},
 }
 
 // sustentoAllowed reports whether a withholding's support document of type
@@ -51,6 +53,12 @@ var ivaWithholdingCodes = []struct {
 	{decimal.NewFromInt(10), "9"}, {decimal.NewFromInt(20), "10"}, {decimal.NewFromInt(30), "1"},
 	{decimal.NewFromInt(50), "11"}, {decimal.NewFromInt(70), "2"}, {decimal.NewFromInt(100), "3"},
 }
+
+// The two VAT withholding codes at 0 % (ATS tabla 11).
+const (
+	ivaZeroCode          = "7"
+	ivaNoWithholdingCode = "8"
+)
 
 // ivaWithholdingCode returns the SRI code of a VAT withholding percentage;
 // ok is false for any percentage other than 10, 20, 30, 50, 70 or 100.

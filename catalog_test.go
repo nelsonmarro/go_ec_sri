@@ -38,6 +38,8 @@ func TestPaymentMethodsReturnsACopy(t *testing.T) {
 func TestSustentoAllowed(t *testing.T) {
 	invoice := []string{"01", "02", "03", "04", "05", "06", "07", "08", "09", "14", "15"}
 	salesNote := []string{"02", "04", "05", "07", "08", "14", "15"}
+	settlement := []string{"01", "02", "03", "04", "05", "06", "07", "08", "14", "15"}
+	foreign := []string{"02", "04", "05", "07", "15"}
 	all := []string{"00", "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12", "13", "14", "15", "16", ""}
 	in := func(list []string, s string) bool {
 		for _, v := range list {
@@ -50,6 +52,8 @@ func TestSustentoAllowed(t *testing.T) {
 	for _, code := range all {
 		assert.Equal(t, in(invoice, code), sustentoAllowed(DocType("01"), code), "invoice %q", code)
 		assert.Equal(t, in(salesNote, code), sustentoAllowed(DocType("02"), code), "sales note %q", code)
+		assert.Equal(t, in(settlement, code), sustentoAllowed(DocType("03"), code), "settlement %q", code)
+		assert.Equal(t, in(foreign, code), sustentoAllowed(DocType("15"), code), "foreign voucher %q", code)
 		assert.False(t, sustentoAllowed(DocType("04"), code), "credit note %q", code)
 	}
 }

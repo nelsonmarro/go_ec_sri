@@ -70,6 +70,34 @@ func TestGenerateAccessKey(t *testing.T) {
 	}
 }
 
+func TestGenerateAccessKeyNewDocTypes(t *testing.T) {
+	date := time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC)
+	for _, tt := range []struct {
+		doc  DocType
+		code string
+	}{{DocPurchaseSettlement, "03"}, {DocDebitNote, "05"}, {DocDeliveryGuide, "06"}} {
+		t.Run(tt.code, func(t *testing.T) {
+			got, err := GenerateAccessKey(date, tt.doc, "1790000002001", EnvironmentTest, "001", "001", "000000007", bytes.NewReader([]byte{0x00, 0xBC, 0x61, 0x4E}))
+			require.NoError(t, err)
+			assert.Equal(t, tt.code, got[8:10])
+			assert.True(t, ValidAccessKey(got))
+			parts, err := ParseAccessKey(got)
+			require.NoError(t, err)
+			assert.Equal(t, tt.doc, parts.Doc)
+		})
+	}
+}
+
+func TestGenerateAccessKeyRejectsUnsupportedDocTypes(t *testing.T) {
+	date := time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC)
+	for _, doc := range []DocType{DocSalesNote, DocForeignVoucher, "99"} {
+		got, err := GenerateAccessKey(date, doc, "1790000002001", EnvironmentTest, "001", "001", "000000007", bytes.NewReader([]byte{0, 0, 0, 1}))
+		require.Error(t, err)
+		assert.Equal(t, "el tipo de comprobante debe ser 01, 03, 04, 05, 06 o 07", err.Error())
+		assert.Empty(t, got)
+	}
+}
+
 func TestGenerateAccessKeyRejectsBadInput(t *testing.T) {
 	date := time.Date(2026, 11, 18, 0, 0, 0, 0, time.UTC)
 	tests := []struct {

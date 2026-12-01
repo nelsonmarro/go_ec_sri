@@ -36,7 +36,7 @@ func sampleInvoice() Invoice {
 		Header:     testHeader(),
 		Issuer:     testIssuer(),
 		Buyer:      testBuyer(),
-		Lines:      []Line{line("2", "10", "0", 0), line("1", "100", "10", 15)},
+		Lines:      []Line{line("2", "10", "0", VAT0), line("1", "100", "10", VAT15)},
 		Payments:   []Payment{{Method: "01", Amount: dec("123.50")}},
 		Additional: []AdditionalField{{Name: "Correo", Value: "cliente@ejemplo.com"}},
 	}
@@ -90,8 +90,20 @@ func TestInvoiceValidate(t *testing.T) {
 	}{
 		// Issuer.
 		{"issuer RUC with 12 digits", func(i *Invoice) { i.Issuer.RUC = "179000000200" }, []string{"issuer.ruc issuer_ruc_invalid"}},
-		{"issuer RUC failing módulo 11 is accepted", func(i *Invoice) { i.Issuer.RUC = "1790000001001" }, nil},
+		{"issuer RUC failing módulo 11 is accepted", func(i *Invoice) { i.Issuer.RUC = "1790000003001" }, nil},
 		{"issuer without business name", func(i *Invoice) { i.Issuer.BusinessName = "  " }, []string{"issuer.business_name issuer_name_required"}},
+		{"issuer business name of 300", func(i *Invoice) { i.Issuer.BusinessName = strings.Repeat("ñ", 300) }, nil},
+		{"issuer business name of 301", func(i *Invoice) { i.Issuer.BusinessName = strings.Repeat("ñ", 301) }, []string{"issuer.business_name text_too_long"}},
+		{"issuer trade name of 301", func(i *Invoice) { i.Issuer.TradeName = strings.Repeat("ñ", 301) }, []string{"issuer.trade_name text_too_long"}},
+		{"issuer main address of 301", func(i *Invoice) { i.Issuer.MainAddress = strings.Repeat("ñ", 301) }, []string{"issuer.main_address text_too_long"}},
+		{"issuer establishment address of 301", func(i *Invoice) { i.Issuer.EstablishmentAddress = strings.Repeat("ñ", 301) }, []string{"issuer.establishment_address text_too_long"}},
+		{"buyer name of 301", func(i *Invoice) { i.Buyer.Name = strings.Repeat("ñ", 301) }, []string{"buyer.name text_too_long"}},
+		{"buyer address of 300", func(i *Invoice) { i.Buyer.Address = strings.Repeat("ñ", 300) }, nil},
+		{"buyer address of 301", func(i *Invoice) { i.Buyer.Address = strings.Repeat("ñ", 301) }, []string{"buyer.address text_too_long"}},
+		{"line description of 301", func(i *Invoice) { i.Lines[0].Description = strings.Repeat("ñ", 301) }, []string{"lines[0].description text_too_long"}},
+		{"line description of 300 padded with blanks", func(i *Invoice) {
+			i.Lines[0].Description = strings.Repeat(" ", 301) + "\n" + strings.Repeat("ñ", 300) + "\n" + strings.Repeat(" ", 301)
+		}, nil},
 		{"issuer without main address", func(i *Invoice) { i.Issuer.MainAddress = "" }, []string{"issuer.main_address issuer_address_required"}},
 
 		{"withholding agent resolution of 1 digit", func(i *Invoice) { i.Issuer.WithholdingAgentResolution = "1" }, nil},
@@ -179,29 +191,66 @@ func TestInvoiceValidate(t *testing.T) {
 		{"cédula with a wrong check digit", func(i *Invoice) { i.Buyer.IDType, i.Buyer.ID = IDCedula, "1700000002" }, []string{"buyer.id party_cedula_invalid"}},
 		{"RUC sent as cédula", func(i *Invoice) { i.Buyer.IDType = IDCedula }, []string{"buyer.id party_cedula_invalid"}},
 		{"passport", func(i *Invoice) { i.Buyer.IDType, i.Buyer.ID = IDPassport, "AB123456" }, nil},
+		{"passport of 20", func(i *Invoice) { i.Buyer.IDType, i.Buyer.ID = IDPassport, strings.Repeat("A", 20) }, nil},
+		{"passport of 21", func(i *Invoice) { i.Buyer.IDType, i.Buyer.ID = IDPassport, strings.Repeat("A", 21) }, []string{"buyer.id party_passport_invalid"}},
 		{"passport too short", func(i *Invoice) { i.Buyer.IDType, i.Buyer.ID = IDPassport, "A1" }, []string{"buyer.id party_passport_invalid"}},
 		{"foreign id", func(i *Invoice) { i.Buyer.IDType, i.Buyer.ID = IDForeign, "X-9988776" }, nil},
 		{"foreign id with spaces", func(i *Invoice) { i.Buyer.IDType, i.Buyer.ID = IDForeign, "X 9988776" }, []string{"buyer.id party_passport_invalid"}},
 		{"final consumer with another id", func(i *Invoice) {
 			i.Buyer = Party{IDType: IDFinalConsumer, ID: "1790000000001", Name: "CONSUMIDOR FINAL"}
-			i.Lines = []Line{line("1", "10", "0", 0)}
+			i.Lines = []Line{line("1", "10", "0", VAT0)}
 			payTotal(i)
 		}, []string{"buyer.id party_final_consumer_id"}},
 		{"final consumer at exactly 50.00 with VAT", func(i *Invoice) {
 			i.Buyer = Party{IDType: IDFinalConsumer, ID: "9999999999999", Name: "CONSUMIDOR FINAL"}
-			i.Lines = []Line{line("1", "43.48", "0", 15)} // 43.48 + 6.52
+			i.Lines = []Line{line("1", "43.48", "0", VAT15)} // 43.48 + 6.52
 			payTotal(i)
 		}, nil},
 		{"final consumer at 50.01 with VAT", func(i *Invoice) {
 			i.Buyer = Party{IDType: IDFinalConsumer, ID: "9999999999999", Name: "CONSUMIDOR FINAL"}
-			i.Lines = []Line{line("1", "43.49", "0", 15)} // 43.49 + 6.52
+			i.Lines = []Line{line("1", "43.49", "0", VAT15)} // 43.49 + 6.52
 			payTotal(i)
 		}, []string{"buyer buyer_final_consumer_limit"}},
 		{"final consumer at 50.01 without VAT", func(i *Invoice) {
 			i.Buyer = Party{IDType: IDFinalConsumer, ID: "9999999999999", Name: "CONSUMIDOR FINAL"}
-			i.Lines = []Line{line("1", "50.01", "0", 0)}
+			i.Lines = []Line{line("1", "50.01", "0", VAT0)}
 			payTotal(i)
 		}, []string{"buyer buyer_final_consumer_limit"}},
+		// Tip.
+		{"tip at exactly 10 % of the subtotal", func(i *Invoice) { i.Lines = []Line{line("1", "10.00", "0", VAT0)}; i.Tip = dec("1.00"); payTotal(i) }, nil},
+		{"tip one cent above the limit", func(i *Invoice) { i.Lines = []Line{line("1", "10.00", "0", VAT0)}; i.Tip = dec("1.01"); payTotal(i) }, []string{"tip tip_exceeds_limit"}},
+		{"the limit is on the subtotal, not on the total with VAT", func(i *Invoice) {
+			i.Lines = []Line{line("1", "10.00", "0", VAT15)}
+			i.Tip = dec("1.10")
+			payTotal(i)
+		}, []string{"tip tip_exceeds_limit"}},
+		{"the limit is on the subtotal after the discount: at the limit", func(i *Invoice) { i.Lines = []Line{line("1", "10.00", "2.00", VAT0)}; i.Tip = dec("0.80"); payTotal(i) }, nil},
+		{"the limit is on the subtotal after the discount: one cent above", func(i *Invoice) { i.Lines = []Line{line("1", "10.00", "2.00", VAT0)}; i.Tip = dec("0.81"); payTotal(i) }, []string{"tip tip_exceeds_limit"}},
+		{"negative tip", func(i *Invoice) { i.Lines = []Line{line("1", "10.00", "0", VAT0)}; i.Tip = dec("-0.01"); payTotal(i) }, []string{"tip tip_invalid"}},
+		{"tip with 3 decimals", func(i *Invoice) { i.Lines = []Line{line("1", "10.00", "0", VAT0)}; i.Tip = dec("0.001"); payTotal(i) }, []string{"tip tip_invalid", "payments[0].amount amount_too_many_decimals"}},
+		{"tip with trailing zeros", func(i *Invoice) { i.Lines = []Line{line("1", "10.00", "0", VAT0)}; i.Tip = dec("0.500"); payTotal(i) }, nil},
+		{"payments without the tip", func(i *Invoice) {
+			i.Lines = []Line{line("1", "10.00", "0", VAT0)}
+			i.Payments = []Payment{{Method: "01", Amount: dec("10.00")}}
+			i.Tip = dec("1.00")
+		}, []string{"payments payments_total_mismatch"}},
+		{"final consumer under 50.00 with the tip", func(i *Invoice) {
+			i.Buyer = Party{IDType: IDFinalConsumer, ID: "9999999999999", Name: "CONSUMIDOR FINAL"}
+			i.Lines = []Line{line("1", "41.00", "0", VAT15)} // 41.00 + 6.15 = 47.15
+			payTotal(i)
+		}, nil},
+		{"final consumer over 50.00 because of the tip", func(i *Invoice) {
+			i.Buyer = Party{IDType: IDFinalConsumer, ID: "9999999999999", Name: "CONSUMIDOR FINAL"}
+			i.Lines = []Line{line("1", "41.00", "0", VAT15)}
+			i.Tip = dec("2.86") // 47.15 + 2.86 = 50.01
+			payTotal(i)
+		}, []string{"buyer buyer_final_consumer_limit"}},
+		{"final consumer at exactly 50.00 with the tip", func(i *Invoice) {
+			i.Buyer = Party{IDType: IDFinalConsumer, ID: "9999999999999", Name: "CONSUMIDOR FINAL"}
+			i.Lines = []Line{line("1", "40.00", "0", VAT15)} // 40.00 + 6.00 = 46.00
+			i.Tip = dec("4.00")
+			payTotal(i)
+		}, nil},
 		{"buyer without name", func(i *Invoice) { i.Buyer.Name = " " }, []string{"buyer.name party_name_required"}},
 		{"buyer without email", func(i *Invoice) { i.Buyer.Email = "" }, nil},
 		{"buyer email without at", func(i *Invoice) { i.Buyer.Email = "cliente.ejemplo.com" }, []string{"buyer.email party_email_invalid"}},
@@ -212,15 +261,15 @@ func TestInvoiceValidate(t *testing.T) {
 		// Lines.
 		{"no lines", func(i *Invoice) { i.Lines = nil; i.Payments[0].Amount = dec("0") }, []string{"lines lines_required", "payments[0].amount payment_amount_invalid"}},
 		{"every item worth zero", func(i *Invoice) {
-			i.Lines = []Line{line("1", "0", "0", 15), line("3", "0", "0", 0)}
+			i.Lines = []Line{line("1", "0", "0", VAT15), line("3", "0", "0", VAT0)}
 		}, []string{"lines total_zero", "payments payments_total_mismatch"}},
 		{"every item fully discounted", func(i *Invoice) {
-			i.Lines = []Line{line("1", "10", "10", 15)}
+			i.Lines = []Line{line("1", "10", "10", VAT15)}
 			i.Payments = nil
 		}, []string{"lines total_zero", "payments payments_required"}},
-		{"one cent of base is enough", func(i *Invoice) { i.Lines = []Line{line("1", "0.01", "0", 0)}; payTotal(i) }, nil},
+		{"one cent of base is enough", func(i *Invoice) { i.Lines = []Line{line("1", "0.01", "0", VAT0)}; payTotal(i) }, nil},
 		{"a single item with a discount above its value is not also total_zero", func(i *Invoice) {
-			i.Lines = []Line{line("1", "10", "10.01", 0)}
+			i.Lines = []Line{line("1", "10", "10.01", VAT0)}
 			i.Payments = nil
 		}, []string{"lines[0].discount line_discount_exceeds", "payments payments_required"}},
 		{"blank description", func(i *Invoice) { i.Lines[1].Description = " \n " }, []string{"lines[1].description line_description_required"}},
@@ -229,8 +278,15 @@ func TestInvoiceValidate(t *testing.T) {
 		{"negative discount", func(i *Invoice) { i.Lines[1].Discount = dec("-0.01"); payTotal(i) }, []string{"lines[1].discount line_negative_amount"}},
 		{"discount above quantity × price", func(i *Invoice) { i.Lines[1].Discount = dec("100.01"); payTotal(i) }, []string{"lines[1].discount line_discount_exceeds"}},
 		{"discount equal to quantity × price", func(i *Invoice) { i.Lines[1].Discount = dec("100"); payTotal(i) }, nil},
-		{"rate 12", func(i *Invoice) { i.Lines[1].TaxRate = 12; payTotal(i) }, []string{"lines[1].tax_rate line_tax_rate_unsupported"}},
-		{"rate 5", func(i *Invoice) { i.Lines[0].TaxRate = 5; payTotal(i) }, []string{"lines[0].tax_rate line_tax_rate_unsupported"}},
+		{"rate 12", func(i *Invoice) { i.Lines[1].VAT = VAT12; payTotal(i) }, nil},
+		{"rate 5", func(i *Invoice) { i.Lines[0].VAT = VAT5; payTotal(i) }, nil},
+		{"rate 13", func(i *Invoice) { i.Lines[0].VAT = VAT13; payTotal(i) }, nil},
+		{"unknown code 9", func(i *Invoice) { i.Lines[0].VAT = VATCode("9"); payTotal(i) }, []string{"lines[0].vat line_tax_rate_unsupported"}},
+		{"percent 15 is not a code", func(i *Invoice) { i.Lines[0].VAT = VATCode("15"); payTotal(i) }, []string{"lines[0].vat line_tax_rate_unsupported"}},
+		{"empty vat", func(i *Invoice) { i.Lines[0].VAT = ""; payTotal(i) }, []string{"lines[0].vat line_tax_rate_unsupported"}},
+		{"other taxes cannot be issued", func(i *Invoice) {
+			i.Lines[0].OtherTaxes = []LineTax{{Kind: TaxICE, Code: "3011", Rate: dec("10"), Base: dec("10"), Amount: dec("1")}}
+		}, []string{"lines[0].other_taxes line_other_tax_unsupported"}},
 		{"quantity with 6 decimals", func(i *Invoice) { i.Lines[1].Quantity = dec("1.000001"); payTotal(i) }, nil},
 		{"quantity with 7 decimals", func(i *Invoice) { i.Lines[1].Quantity = dec("1.0000001"); payTotal(i) }, []string{"lines[1].quantity amount_too_many_decimals"}},
 		{"unit price with 6 decimals", func(i *Invoice) { i.Lines[0].UnitPrice = dec("10.123456"); payTotal(i) }, nil},
@@ -241,7 +297,7 @@ func TestInvoiceValidate(t *testing.T) {
 		{"code of 26 characters", func(i *Invoice) { i.Lines[1].Code = strings.Repeat("C", 26) }, []string{"lines[1].code text_too_long"}},
 		{"code of 25 characters", func(i *Invoice) { i.Lines[1].Code = strings.Repeat("Ñ", 25) }, nil},
 		{"aux code of 26 characters", func(i *Invoice) { i.Lines[0].AuxCode = strings.Repeat("A", 26) }, []string{"lines[0].aux_code text_too_long"}},
-		{"long description is capped, not rejected", func(i *Invoice) { i.Lines[0].Description = strings.Repeat("d", 400) }, nil},
+		{"long description is rejected, not cut", func(i *Invoice) { i.Lines[0].Description = strings.Repeat("d", 400) }, []string{"lines[0].description text_too_long"}},
 		{"empty code is allowed", func(i *Invoice) { i.Lines[0].Code = "" }, nil},
 
 		// Payments.
@@ -291,20 +347,31 @@ func TestInvoiceValidate(t *testing.T) {
 	}
 }
 
+func TestInvoiceValidateAcceptsEveryVATCode(t *testing.T) {
+	for _, code := range []VATCode{VAT0, VAT12, VAT14, VAT15, VAT5, VATNotSubject, VATExempt, VATDifferentiated, VAT13} {
+		t.Run(string(code), func(t *testing.T) {
+			inv := sampleInvoice()
+			inv.Lines[0].VAT = code
+			inv.Payments = []Payment{{Method: "20", Amount: inv.Totals().Total}}
+			assert.NoError(t, inv.Validate())
+		})
+	}
+}
+
 func TestInvoiceValidateReturnsEveryProblem(t *testing.T) {
 	inv := sampleInvoice()
 	inv.Issuer.RUC = ""
 	inv.Header.Establishment = "1"
 	inv.Buyer.Name = ""
 	inv.Lines[0].Quantity = dec("-1")
-	inv.Lines[1].TaxRate = 12
+	inv.Lines[1].VAT = VATCode("9")
 	inv.Payments[0].Method = "00"
 	assert.Equal(t, []string{
 		"issuer.ruc issuer_ruc_invalid",
 		"header.establishment header_establishment_invalid",
 		"buyer.name party_name_required",
 		"lines[0].quantity line_negative_amount",
-		"lines[1].tax_rate line_tax_rate_unsupported",
+		"lines[1].vat line_tax_rate_unsupported",
 		"payments[0].method payment_method_invalid",
 		"payments payments_total_mismatch",
 	}, problems(t, inv.Validate()))

@@ -66,7 +66,7 @@ type Authorization struct {
 }
 
 // AuthorizationInfo is what the <autorizacion> envelope says about a receipt
-// read by ParseInvoice, ParseCreditNote or ParseWithholding.
+// read by one of the six Parse functions.
 type AuthorizationInfo struct {
 	// Number is the authorization number (the access key in the offline
 	// scheme).

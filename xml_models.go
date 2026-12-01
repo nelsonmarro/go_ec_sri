@@ -188,6 +188,7 @@ type xmlWithholdingInfo struct {
 	ContribuyenteEspecial            string `xml:"contribuyenteEspecial,omitempty"`
 	ObligadoContabilidad             string `xml:"obligadoContabilidad"`
 	TipoIdentificacionSujetoRetenido string `xml:"tipoIdentificacionSujetoRetenido"`
+	TipoSujetoRetenido               string `xml:"tipoSujetoRetenido,omitempty"`
 	ParteRel                         string `xml:"parteRel"`
 	RazonSocialSujetoRetenido        string `xml:"razonSocialSujetoRetenido"`
 	IdentificacionSujetoRetenido     string `xml:"identificacionSujetoRetenido"`
@@ -201,6 +202,11 @@ type xmlDocSustento struct {
 	FechaEmisionDocSustento string              `xml:"fechaEmisionDocSustento"`
 	NumAutDocSustento       string              `xml:"numAutDocSustento,omitempty"`
 	PagoLocExt              string              `xml:"pagoLocExt"`
+	TipoRegi                string              `xml:"tipoRegi,omitempty"`
+	PaisEfecPago            string              `xml:"paisEfecPago,omitempty"`
+	AplicConvDobTrib        string              `xml:"aplicConvDobTrib,omitempty"`
+	PagExtSujRetNorLeg      string              `xml:"pagExtSujRetNorLeg,omitempty"`
+	PagoRegFis              string              `xml:"pagoRegFis,omitempty"`
 	TotalSinImpuestos       string              `xml:"totalSinImpuestos"`
 	ImporteTotal            string              `xml:"importeTotal"`
 	Impuestos               []xmlSupportTax     `xml:"impuestosDocSustento>impuestoDocSustento"`
@@ -234,15 +240,15 @@ func infoTributaria(is Issuer, h Header, doc DocType, key string) xmlInfoTributa
 	it := xmlInfoTributaria{
 		Ambiente:        strconv.Itoa(int(h.Environment)),
 		TipoEmision:     emissionTypeCode,
-		RazonSocial:     xmlText(is.BusinessName, maxTextLen),
-		NombreComercial: xmlText(is.TradeName, maxTextLen),
+		RazonSocial:     normalizeText(is.BusinessName),
+		NombreComercial: normalizeText(is.TradeName),
 		Ruc:             is.RUC,
 		ClaveAcceso:     key,
 		CodDoc:          string(doc),
 		Estab:           h.Establishment,
 		PtoEmi:          h.EmissionPoint,
 		Secuencial:      paddedSequential(h.Sequential),
-		DirMatriz:       xmlText(is.MainAddress, maxTextLen),
+		DirMatriz:       normalizeText(is.MainAddress),
 		AgenteRetencion: is.WithholdingAgentResolution,
 	}
 	if is.Rimpe != RimpeNone {
@@ -276,7 +282,7 @@ func infoAdicional(fields []AdditionalField) *xmlInfoAdicional {
 	}
 	out := &xmlInfoAdicional{Campos: make([]xmlCampoAdicional, len(fields))}
 	for i, f := range fields {
-		out.Campos[i] = xmlCampoAdicional{Nombre: xmlText(f.Name, maxTextLen), Valor: xmlText(f.Value, maxTextLen)}
+		out.Campos[i] = xmlCampoAdicional{Nombre: normalizeText(f.Name), Valor: normalizeText(f.Value)}
 	}
 	return out
 }
@@ -287,12 +293,13 @@ func buyerName(p Party) string {
 	if p.IDType == IDFinalConsumer {
 		return finalConsumerName
 	}
-	return xmlText(p.Name, maxTextLen)
+	return normalizeText(p.Name)
 }
 
-// lineCode is an item code capped at 25 characters, or GEN when it is empty.
+// lineCode is the normalized item code (validated to 25 characters), or GEN
+// when it is empty.
 func lineCode(code string) string {
-	if c := xmlText(code, maxCodeLen); c != "" {
+	if c := normalizeText(code); c != "" {
 		return c
 	}
 	return "GEN"
@@ -300,12 +307,9 @@ func lineCode(code string) string {
 
 // lineTax is the VAT element of a line with its computed totals.
 func lineTax(l Line, t LineTotals) []xmlLineTax {
-	pct, rate := "0", "0"
-	if l.TaxRate == 15 {
-		pct, rate = "4", "15"
-	}
-	return []xmlLineTax{{Codigo: vatTaxCode, CodigoPorcentaje: pct, Tarifa: rate,
-		BaseImponible: t.Subtotal.StringFixed(2), Valor: t.IVA.StringFixed(2)}}
+	rate, _ := l.VAT.Rate()
+	return []xmlLineTax{{Codigo: vatTaxCode, CodigoPorcentaje: string(l.VAT), Tarifa: rate.StringFixed(0),
+		BaseImponible: t.VATBase.StringFixed(2), Valor: t.IVA.StringFixed(2)}}
 }
 
 // marshalDocument serializes doc after the XML declaration.

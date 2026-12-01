@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -31,11 +30,48 @@ func goldenInvoice() Invoice {
 		Issuer: goldenIssuer(),
 		Buyer:  Party{IDType: IDRUC, ID: "1790000000001", Name: "CLIENTE & HIJOS S.A."},
 		Lines: []Line{
-			{Code: "P-001", Description: "Servicio de consultoría", Quantity: dec("1"), UnitPrice: dec("100"), Discount: dec("0"), TaxRate: 15},
-			{Code: "P-002", Description: "Libro", Quantity: dec("2"), UnitPrice: dec("10.00"), Discount: dec("2.00"), TaxRate: 0},
+			{Code: "P-001", Description: "Servicio de consultoría", Quantity: dec("1"), UnitPrice: dec("100"), Discount: dec("0"), VAT: VAT15},
+			{Code: "P-002", Description: "Libro", Quantity: dec("2"), UnitPrice: dec("10.00"), Discount: dec("2.00"), VAT: VAT0},
 		},
 		Payments: []Payment{{Method: "20", Amount: dec("133.00"), TermDays: 30}},
 	}
+}
+
+// ratesKey is the hand-built access key of goldenInvoiceRates: date, type 01,
+// RUC, environment 1, series 001001, sequential 21, code 12345678, emission 1
+// and its check digit.
+const ratesKey = "1811202601179000000200110010010000000211234567814"
+
+// goldenInvoiceRates is the invoice with the nine rates of table 17.
+func goldenInvoiceRates() Invoice {
+	inv := goldenInvoice()
+	inv.Header.Sequential = "000000021"
+	inv.Header.AccessKey = ratesKey
+	inv.Lines = []Line{
+		line("1", "20.00", "0", VAT0), line("1", "10.00", "0", VAT12), line("1", "10.00", "0", VAT14),
+		line("1", "100.00", "0", VAT15), line("1", "10.10", "0", VAT5), line("1", "7.00", "0", VATNotSubject),
+		line("1", "3.00", "0", VATExempt), line("1", "50.00", "0", VATDifferentiated), line("1", "100.00", "0", VAT13),
+	}
+	for i, d := range []string{"0 %", "12 %", "14 %", "15 %", "5 %", "No objeto", "Exento", "Diferenciado", "13 %"} {
+		inv.Lines[i].Description = "Ítem " + d
+	}
+	inv.Payments = []Payment{{Method: "20", Amount: dec("345.21")}}
+	return inv
+}
+
+// tipKey is the hand-built access key of goldenInvoiceTip: date, type 01,
+// RUC, environment 1, series 001001, sequential 22, code 12345678, emission 1
+// and its check digit.
+const tipKey = "1811202601179000000200110010010000000221234567811"
+
+// goldenInvoiceTip is the invoice golden with a tip of 5.00 (total 138.00).
+func goldenInvoiceTip() Invoice {
+	inv := goldenInvoice()
+	inv.Header.Sequential = "000000022"
+	inv.Header.AccessKey = tipKey
+	inv.Tip = dec("5.00")
+	inv.Payments = []Payment{{Method: "20", Amount: dec("138.00"), TermDays: 30}}
+	return inv
 }
 
 func goldenCreditNote() CreditNote {
@@ -63,14 +99,14 @@ func goldenWithholding() Withholding {
 		Issuer:       issuer,
 		Supplier:     Party{IDType: IDRUC, ID: "1790000000001", Name: "PROVEEDOR & HIJOS S.A."},
 		FiscalPeriod: time.Date(2026, 11, 1, 0, 0, 0, 0, ecuadorTime),
-		Support: SupportDocument{DocType: DocInvoice, Number: "001-001-000000123",
+		Supports: []SupportDocument{{DocType: DocInvoice, Number: "001-001-000000123",
 			IssueDate: time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC), SustentoCode: "01",
-			Subtotal0: dec("20.00"), Subtotal15: dec("100.00"), IVA: dec("15.00"), Total: dec("135.00"),
-			Payments: []Payment{{Method: "20", Amount: dec("135.00")}}},
-		Lines: []WithholdingLine{
-			{Tax: WithholdingRenta, Code: "312", Base: dec("120.00"), Percentage: dec("2.00"), Amount: dec("2.40")},
-			{Tax: WithholdingIVA, Code: "1", Base: dec("15.00"), Percentage: dec("30.00"), Amount: dec("4.50")},
-		},
+			Taxes: []SupportTax{{TaxVAT, "0", dec("20.00"), dec("0.00")}, {TaxVAT, "4", dec("100.00"), dec("15.00")}}, Total: dec("135.00"),
+			Payments: []Payment{{Method: "20", Amount: dec("135.00")}},
+			Lines: []WithholdingLine{
+				{Tax: WithholdingRenta, Code: "312", Base: dec("120.00"), Percentage: dec("2.00"), Amount: dec("2.40")},
+				{Tax: WithholdingIVA, Code: "1", Base: dec("15.00"), Percentage: dec("30.00"), Amount: dec("4.50")},
+			}}},
 	}
 }
 
@@ -79,11 +115,51 @@ func goldenWithholding() Withholding {
 func goldenInformativeWithholding() Withholding {
 	w := goldenWithholding()
 	w.Supplier = Party{IDType: IDRUC, ID: "1700000001001", Name: "TIENDA DOÑA ROSA"}
-	w.Support = SupportDocument{DocType: DocSalesNote, Number: "001-001-000000456", Authorization: "1234567890",
+	w.Supports = []SupportDocument{{DocType: DocSalesNote, Number: "001-001-000000456", Authorization: "1234567890",
 		IssueDate: time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC), SustentoCode: "02",
-		Subtotal0: dec("120.50"), Subtotal15: decimal.Zero, IVA: decimal.Zero, Total: dec("120.50"),
-		Payments: []Payment{{Method: "20", Amount: dec("120.50")}}}
-	w.Lines = []WithholdingLine{{Tax: WithholdingRenta, Code: "332", Base: dec("120.50"), Percentage: dec("0.00"), Amount: dec("0.00")}}
+		Taxes: []SupportTax{{TaxVAT, "0", dec("120.50"), dec("0.00")}}, Total: dec("120.50"),
+		Payments: []Payment{{Method: "20", Amount: dec("120.50")}},
+		Lines:    []WithholdingLine{{Tax: WithholdingRenta, Code: "332", Base: dec("120.50"), Percentage: dec("0.00"), Amount: dec("0.00")}}}}
+	return w
+}
+
+// twoSupportsKey is the hand-built access key of goldenTwoSupports: date
+// 16112026, type 07, RUC 1790000002001, environment 1, series 001002,
+// sequential 000000016, numeric code 12345678, emission 1 and its check digit.
+const twoSupportsKey = "1611202607179000000200110010020000000161234567814"
+
+// goldenTwoSupports is the withholding golden plus a second invoice of the
+// same supplier, with a 12 % purchase and one income-tax withholding (312 at
+// the same 2 % as in the first invoice).
+func goldenTwoSupports() Withholding {
+	w := goldenWithholding()
+	w.Header.Sequential, w.Header.AccessKey = "000000016", twoSupportsKey
+	w.Supports = append(w.Supports, SupportDocument{DocType: DocInvoice, Number: "001-001-000000124",
+		IssueDate: time.Date(2026, 11, 15, 0, 0, 0, 0, time.UTC), SustentoCode: "01",
+		Taxes: []SupportTax{{TaxVAT, "2", dec("50.00"), dec("6.00")}}, Total: dec("56.00"),
+		Payments: []Payment{{Method: "20", Amount: dec("56.00")}},
+		Lines:    []WithholdingLine{{Tax: WithholdingRenta, Code: "312", Base: dec("50.00"), Percentage: dec("2.00"), Amount: dec("1.00")}}})
+	return w
+}
+
+// foreignKey is the hand-built access key of goldenForeign: date 16112026,
+// type 07, RUC 1790000002001, environment 1, series 001002, sequential
+// 000000017, numeric code 12345678, emission 1 and its check digit.
+const foreignKey = "1611202607179000000200110010020000000171234567811"
+
+// goldenForeign withholds 25 % of income tax on a service bought from a
+// foreign company: foreign voucher, general regime, no treaty.
+func goldenForeign() Withholding {
+	w := goldenWithholding()
+	w.Header.Sequential, w.Header.AccessKey = "000000017", foreignKey
+	w.Supplier = Party{IDType: IDForeign, ID: "X-99887766", Name: "PROVEEDOR DEL EXTERIOR LLC"}
+	w.SupplierKind = SupplierCompany
+	w.Supports = []SupportDocument{{DocType: DocForeignVoucher, Number: "001-001-000000001",
+		IssueDate: time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC), SustentoCode: "02",
+		Taxes: []SupportTax{{TaxVAT, "0", dec("1000.00"), dec("0.00")}}, Total: dec("1000.00"),
+		Payments:       []Payment{{Method: "20", Amount: dec("1000.00")}},
+		ForeignPayment: &ForeignPayment{Regime: RegimeGeneral, Country: "110", SubjectToWithholding: true},
+		Lines:          []WithholdingLine{{Tax: WithholdingRenta, Code: "500", Base: dec("1000.00"), Percentage: dec("25"), Amount: dec("250.00")}}}}
 	return w
 }
 
@@ -105,8 +181,12 @@ func TestXMLGoldens(t *testing.T) {
 	}{
 		{"invoice_01.golden.xml", func() (Built, error) { return InvoiceXML(goldenInvoice()) }, "1811202601179000000200110010010000000071234567818"},
 		{"credit_note_04.golden.xml", func() (Built, error) { return CreditNoteXML(goldenCreditNote()) }, "1911202604179000000200110010010000000081234567817"},
+		{"invoice_01_rates.golden.xml", func() (Built, error) { return InvoiceXML(goldenInvoiceRates()) }, ratesKey},
+		{"invoice_01_tip.golden.xml", func() (Built, error) { return InvoiceXML(goldenInvoiceTip()) }, tipKey},
 		{"withholding_07.golden.xml", func() (Built, error) { return WithholdingXML(goldenWithholding()) }, "1611202607179000000200110010020000000151234567819"},
 		{"withholding_07_informative.golden.xml", func() (Built, error) { return WithholdingXML(goldenInformativeWithholding()) }, "1611202607179000000200110010020000000151234567819"},
+		{"withholding_07_two_supports.golden.xml", func() (Built, error) { return WithholdingXML(goldenTwoSupports()) }, twoSupportsKey},
+		{"withholding_07_foreign.golden.xml", func() (Built, error) { return WithholdingXML(goldenForeign()) }, foreignKey},
 	}
 	for _, c := range cases {
 		t.Run(c.golden, func(t *testing.T) {
@@ -155,10 +235,10 @@ func TestXMLInvalidInputReturnsValidationErrors(t *testing.T) {
 // impuestosDocSustento, which the schema rejects: Validate stops it first.
 func TestWithholdingXMLRejectsVATWithoutBase(t *testing.T) {
 	w := goldenWithholding()
-	w.Support.Subtotal0, w.Support.Subtotal15, w.Support.IVA, w.Support.Total = dec("0"), dec("0"), dec("15"), dec("15")
-	w.Support.Payments = []Payment{{Method: "20", Amount: dec("15")}}
+	w.Supports[0].Taxes, w.Supports[0].Total = []SupportTax{{TaxVAT, "4", dec("0"), dec("15")}}, dec("15")
+	w.Supports[0].Payments = []Payment{{Method: "20", Amount: dec("15")}}
 	got, err := WithholdingXML(w)
-	assert.Equal(t, []string{"support support_totals_mismatch"}, problems(t, err))
+	assert.Equal(t, []string{"supports[0].taxes[0].amount support_totals_mismatch", "supports[0].total support_totals_mismatch"}, problems(t, err))
 	assert.Nil(t, got.XML)
 }
 
@@ -210,13 +290,26 @@ func TestInvoiceXMLRules(t *testing.T) {
 	}
 	t.Run("each line prints its VAT from Totals, cent spread included", func(t *testing.T) {
 		xml := build(t, func(i *Invoice) {
-			i.Lines = []Line{line("1", "0.10", "0", 15), line("1", "0.10", "0", 15), line("1", "0.10", "0", 15)}
+			i.Lines = []Line{line("1", "0.10", "0", VAT15), line("1", "0.10", "0", VAT15), line("1", "0.10", "0", VAT15)}
 			payAll(i)
 		})
 		assert.Equal(t, 2, strings.Count(xml, "<baseImponible>0.10</baseImponible><valor>0.02</valor>"))
 		assert.Equal(t, 1, strings.Count(xml, "<baseImponible>0.10</baseImponible><valor>0.01</valor>"))
 		assert.Contains(t, xml, "<baseImponible>0.30</baseImponible><tarifa>15</tarifa><valor>0.05</valor></totalImpuesto>")
 		assert.Contains(t, xml, "<importeTotal>0.35</importeTotal>")
+	})
+	t.Run("a description with line breaks prints collapsed and complete", func(t *testing.T) {
+		long := strings.Repeat("ñ", 149)
+		xml := build(t, func(i *Invoice) { i.Lines[0].Description = long + "\r\n\t" + long })
+		assert.Contains(t, xml, "<descripcion>"+long+" "+long+"</descripcion>")
+	})
+	t.Run("a 5 % line prints its code, rate, base and rounded VAT", func(t *testing.T) {
+		xml := build(t, func(i *Invoice) {
+			i.Lines = []Line{line("1", "10.10", "0", VAT5)}
+			payAll(i)
+		})
+		assert.Contains(t, xml, "<impuesto><codigo>2</codigo><codigoPorcentaje>5</codigoPorcentaje><tarifa>5</tarifa><baseImponible>10.10</baseImponible><valor>0.51</valor></impuesto>")
+		assert.Contains(t, xml, "<totalImpuesto><codigo>2</codigo><codigoPorcentaje>5</codigoPorcentaje><baseImponible>10.10</baseImponible><tarifa>5</tarifa><valor>0.51</valor></totalImpuesto>")
 	})
 	t.Run("one tax total per rate with a base, 0 % first, and the discount", func(t *testing.T) {
 		xml := build(t, func(*Invoice) {})
@@ -249,7 +342,7 @@ func TestInvoiceXMLRules(t *testing.T) {
 	t.Run("a final consumer is printed as CONSUMIDOR FINAL", func(t *testing.T) {
 		xml := build(t, func(i *Invoice) {
 			i.Buyer = Party{IDType: IDFinalConsumer, ID: FinalConsumerID, Name: "cliente de mostrador"}
-			i.Lines = []Line{line("1", "10", "0", 15)}
+			i.Lines = []Line{line("1", "10", "0", VAT15)}
 			i.Payments = []Payment{{Method: "01", Amount: dec("11.50")}}
 		})
 		assert.Contains(t, xml, "<tipoIdentificacionComprador>07</tipoIdentificacionComprador><razonSocialComprador>CONSUMIDOR FINAL</razonSocialComprador><identificacionComprador>9999999999999</identificacionComprador>")
@@ -259,15 +352,15 @@ func TestInvoiceXMLRules(t *testing.T) {
 		assert.Contains(t, xml, "<razonSocialComprador>A &amp; B &lt;C&gt; &#34;D&#34;</razonSocialComprador>")
 		assert.Contains(t, xml, "<descripcion>Tornillo &lt;5mm&gt; &amp; tuerca</descripcion>")
 	})
-	t.Run("texts are trimmed, kept on one line and capped at 300", func(t *testing.T) {
+	t.Run("texts are trimmed, kept on one line, never cut", func(t *testing.T) {
 		xml := build(t, func(i *Invoice) {
-			i.Lines[0].Description = "  " + strings.Repeat("á", 350) + "  "
+			i.Lines[0].Description = "  " + strings.Repeat("á", 300) + "  "
 			i.Lines[1].Description = "Servicio\r\ncon salto"
-			i.Buyer.Name = strings.Repeat("n", 400)
-			i.Issuer.BusinessName = "  " + strings.Repeat("r", 320)
+			i.Buyer.Name = strings.Repeat("n", 300)
+			i.Issuer.BusinessName = "  " + strings.Repeat("r", 300)
 			i.Issuer.MainAddress = "Av.\nAmazonas"
 			i.Issuer.TradeName = " NEGOCIO "
-			i.Issuer.EstablishmentAddress = strings.Repeat("e", 310)
+			i.Issuer.EstablishmentAddress = strings.Repeat("e", 300)
 		})
 		assert.Contains(t, xml, "<descripcion>"+strings.Repeat("á", 300)+"</descripcion>")
 		assert.Contains(t, xml, "<descripcion>Servicio con salto</descripcion>")
@@ -337,6 +430,11 @@ func TestCreditNoteXMLRules(t *testing.T) {
 		assert.Contains(t, xml, "<codDoc>04</codDoc>")
 		assert.Contains(t, xml, "<codDocModificado>01</codDocModificado><numDocModificado>001-001-000000007</numDocModificado><fechaEmisionDocSustento>18/11/2026</fechaEmisionDocSustento>")
 	})
+	t.Run("a 5 % line prints its VAT and the total has no tarifa", func(t *testing.T) {
+		xml := build(t, func(c *CreditNote) { c.Lines = []Line{line("1", "10.10", "0", VAT5)} })
+		assert.Contains(t, xml, "<impuesto><codigo>2</codigo><codigoPorcentaje>5</codigoPorcentaje><tarifa>5</tarifa><baseImponible>10.10</baseImponible><valor>0.51</valor></impuesto>")
+		assert.Contains(t, xml, "<totalConImpuestos><totalImpuesto><codigo>2</codigo><codigoPorcentaje>5</codigoPorcentaje><baseImponible>10.10</baseImponible><valor>0.51</valor></totalImpuesto></totalConImpuestos>")
+	})
 	t.Run("the modified date is not shifted by its time zone", func(t *testing.T) {
 		xml := build(t, func(c *CreditNote) {
 			c.ModifiedDate = time.Date(2026, 11, 18, 0, 0, 0, 0, time.FixedZone("far east", 13*3600))
@@ -375,7 +473,7 @@ func TestCreditNoteXMLRules(t *testing.T) {
 	})
 	t.Run("a credit note whose items are all worth zero gets ValidationErrors and no XML", func(t *testing.T) {
 		cn := goldenCreditNote()
-		cn.Lines = []Line{line("1", "0", "0", 15)}
+		cn.Lines = []Line{line("1", "0", "0", VAT15)}
 		got, err := CreditNoteXML(cn)
 		var errs ValidationErrors
 		require.True(t, errors.As(err, &errs), "want ValidationErrors, got %v", err)
@@ -396,7 +494,7 @@ func TestWithholdingXMLRules(t *testing.T) {
 		xml := build(t, func(*Withholding) {})
 		assert.Contains(t, xml, "<codSustento>01</codSustento><codDocSustento>01</codDocSustento><numDocSustento>001001000000123</numDocSustento><fechaEmisionDocSustento>14/11/2026</fechaEmisionDocSustento><pagoLocExt>01</pagoLocExt>")
 		assert.NotContains(t, xml, "numAutDocSustento")
-		assert.Contains(t, build(t, func(w *Withholding) { w.Support.Authorization = "1234567890" }),
+		assert.Contains(t, build(t, func(w *Withholding) { w.Supports[0].Authorization = "1234567890" }),
 			"</fechaEmisionDocSustento><numAutDocSustento>1234567890</numAutDocSustento><pagoLocExt>")
 	})
 	t.Run("the fiscal period is the month of FiscalPeriod, not of the issue date", func(t *testing.T) {
@@ -406,8 +504,8 @@ func TestWithholdingXMLRules(t *testing.T) {
 	})
 	t.Run("withholding lines: codigo by tax, percentage without trailing zeros", func(t *testing.T) {
 		xml := build(t, func(w *Withholding) {
-			w.Lines[0].Percentage, w.Lines[0].Amount = dec("1.75"), dec("2.10")
-			w.Lines[1].Percentage, w.Lines[1].Code, w.Lines[1].Amount = dec("100.00"), "3", dec("15.00")
+			w.Supports[0].Lines[0].Percentage, w.Supports[0].Lines[0].Amount = dec("1.75"), dec("2.10")
+			w.Supports[0].Lines[1].Percentage, w.Supports[0].Lines[1].Code, w.Supports[0].Lines[1].Amount = dec("100.00"), "3", dec("15.00")
 		})
 		assert.Contains(t, xml, "<retencion><codigo>1</codigo><codigoRetencion>312</codigoRetencion><baseImponible>120.00</baseImponible><porcentajeRetener>1.75</porcentajeRetener><valorRetenido>2.10</valorRetenido></retencion>")
 		assert.Contains(t, xml, "<retencion><codigo>2</codigo><codigoRetencion>3</codigoRetencion><baseImponible>15.00</baseImponible><porcentajeRetener>100</porcentajeRetener><valorRetenido>15.00</valorRetenido></retencion>")
@@ -416,15 +514,23 @@ func TestWithholdingXMLRules(t *testing.T) {
 		xml := build(t, onlyZeroBase)
 		assert.Contains(t, xml, "<impuestosDocSustento><impuestoDocSustento><codImpuestoDocSustento>2</codImpuestoDocSustento><codigoPorcentaje>0</codigoPorcentaje><baseImponible>120.00</baseImponible><tarifa>0</tarifa><valorImpuesto>0.00</valorImpuesto></impuestoDocSustento></impuestosDocSustento>")
 		only15 := build(t, func(w *Withholding) {
-			w.Support.Subtotal0, w.Support.Total = dec("0"), dec("115.00")
-			w.Support.Payments = []Payment{{Method: "20", Amount: dec("115.00")}}
-			w.Lines[0].Base, w.Lines[0].Amount = dec("100.00"), dec("2.00")
+			w.Supports[0].Taxes, w.Supports[0].Total = []SupportTax{{TaxVAT, "4", dec("100.00"), dec("15.00")}}, dec("115.00")
+			w.Supports[0].Payments = []Payment{{Method: "20", Amount: dec("115.00")}}
+			w.Supports[0].Lines[0].Base, w.Supports[0].Lines[0].Amount = dec("100.00"), dec("2.00")
 		})
 		assert.NotContains(t, only15, "<codigoPorcentaje>0</codigoPorcentaje>")
 	})
+	t.Run("support taxes in the given order with their table rate", func(t *testing.T) {
+		xml := build(t, func(w *Withholding) {
+			w.Supports[0].Taxes = []SupportTax{{TaxVAT, "5", dec("10.10"), dec("0.51")}, {TaxVAT, "2", dec("100.00"), dec("12.00")}}
+			w.Supports[0].Total = dec("122.61")
+			w.Supports[0].Payments = []Payment{{Method: "20", Amount: dec("122.61")}}
+		})
+		assert.Contains(t, xml, "<totalSinImpuestos>110.10</totalSinImpuestos><importeTotal>122.61</importeTotal><impuestosDocSustento><impuestoDocSustento><codImpuestoDocSustento>2</codImpuestoDocSustento><codigoPorcentaje>5</codigoPorcentaje><baseImponible>10.10</baseImponible><tarifa>5</tarifa><valorImpuesto>0.51</valorImpuesto></impuestoDocSustento><impuestoDocSustento><codImpuestoDocSustento>2</codImpuestoDocSustento><codigoPorcentaje>2</codigoPorcentaje><baseImponible>100.00</baseImponible><tarifa>12</tarifa><valorImpuesto>12.00</valorImpuesto></impuestoDocSustento></impuestosDocSustento>")
+	})
 	t.Run("payments in order", func(t *testing.T) {
 		xml := build(t, func(w *Withholding) {
-			w.Support.Payments = []Payment{{Method: "01", Amount: dec("35")}, {Method: "20", Amount: dec("100.00")}}
+			w.Supports[0].Payments = []Payment{{Method: "01", Amount: dec("35")}, {Method: "20", Amount: dec("100.00")}}
 		})
 		assert.Contains(t, xml, "<pagos><pago><formaPago>01</formaPago><total>35.00</total></pago><pago><formaPago>20</formaPago><total>100.00</total></pago></pagos></docSustento>")
 	})
@@ -449,4 +555,36 @@ func TestWithholdingXMLRules(t *testing.T) {
 		})
 		assert.True(t, strings.HasSuffix(xml, `</docsSustento><infoAdicional><campoAdicional nombre="Correo">proveedor@ejemplo.com</campoAdicional></infoAdicional></comprobanteRetencion>`), xml)
 	})
+}
+
+func TestCreditNoteXMLWithExactVAT(t *testing.T) {
+	cn := goldenCreditNote()
+	cn.Lines = []Line{line("1", "0.03", "0", VAT15)}
+	cn.ExactVAT = []VATAmount{{Code: VAT15, Amount: dec("0.01")}}
+	got, err := CreditNoteXML(cn)
+	require.NoError(t, err)
+	xml := string(got.XML)
+	assert.Equal(t, 2, strings.Count(xml, "<valor>0.01</valor>"), "totalImpuesto and line")
+	assert.Contains(t, xml, "<valorModificacion>0.04</valorModificacion>")
+	validateXSD(t, creditNoteXSD, got.XML)
+}
+
+func TestWithholdingXMLForeignPayment(t *testing.T) {
+	got, err := WithholdingXML(goldenForeign())
+	require.NoError(t, err)
+	assert.Contains(t, string(got.XML), "<tipoIdentificacionSujetoRetenido>08</tipoIdentificacionSujetoRetenido><tipoSujetoRetenido>02</tipoSujetoRetenido><parteRel>")
+	assert.Contains(t, string(got.XML), "<pagoLocExt>02</pagoLocExt><tipoRegi>01</tipoRegi><paisEfecPago>110</paisEfecPago><aplicConvDobTrib>NO</aplicConvDobTrib><pagExtSujRetNorLeg>SI</pagExtSujRetNorLeg><pagoRegFis>NO</pagoRegFis>")
+	// With a treaty pagExtSujRetNorLeg is not printed.
+	w := goldenForeign()
+	w.Supports[0].ForeignPayment = &ForeignPayment{Regime: RegimeTaxHaven, Country: "110", DoubleTaxTreaty: true, PreferentialRegime: true}
+	got, err = WithholdingXML(w)
+	require.NoError(t, err)
+	assert.Contains(t, string(got.XML), "<pagoLocExt>02</pagoLocExt><tipoRegi>02</tipoRegi><paisEfecPago>110</paisEfecPago><aplicConvDobTrib>SI</aplicConvDobTrib><pagoRegFis>SI</pagoRegFis>")
+	assert.NotContains(t, string(got.XML), "pagExtSujRetNorLeg")
+	validateXSD(t, withholdingXSD, got.XML)
+	// A local supplier prints no tipoSujetoRetenido and a local payment.
+	got, err = WithholdingXML(goldenWithholding())
+	require.NoError(t, err)
+	assert.NotContains(t, string(got.XML), "tipoSujetoRetenido")
+	assert.Contains(t, string(got.XML), "<pagoLocExt>01</pagoLocExt><totalSinImpuestos>")
 }

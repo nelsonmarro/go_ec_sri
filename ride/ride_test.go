@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
@@ -160,7 +161,7 @@ func TestInvoicePrintsTheAuthorizedData(t *testing.T) {
 		"No. 001-001-000000007", "1811202601179000000200110010010000000071234567818", "18/11/2026 10:30:00",
 		"AMBIENTE: PRUEBAS", "R.U.C.: 1790000002001", "Identificación: 1790000000001", "Fecha Emisión: 18/11/2026",
 		"Subtotal 15 %", "IVA 15 %", "133.00", "15.00", "P-002", "2.00", "10.00", "18.00",
-		"Transferencia u otros con el sistema financiero  133.00  (plazo: 30 días)",
+		"20 - TRANSFERENCIA U OTROS CON EL SISTEMA", "FINANCIERO (plazo: 30 días)",
 	} {
 		assert.Contains(t, texts, want)
 	}
@@ -201,6 +202,84 @@ func TestWithholdingPrintsLinesAndTotal(t *testing.T) {
 	}
 }
 
+// Two support documents print one row per withholding with their own number,
+// and the total sums all of them.
+func TestWithholdingTwoSupportsPrintsBothAndSumsAll(t *testing.T) {
+	texts := render1(t, renderers["withholding"].render, testdata(t, "authorized", "withholding_07_two_supports.xml"))
+	for _, want := range []string{"001-001-000000123", "001-001-000000124", "15/11/2026", "2.00 %", "1.00", "7.90"} {
+		assert.Contains(t, texts, want)
+	}
+}
+
+// withholdingRows returns the table rows (nine text runs each) between the
+// last column title and the total label, and the total printed after it.
+func withholdingRows(t *testing.T, texts []string) (rows [][]string, total string) {
+	t.Helper()
+	start, end := -1, -1
+	for i, s := range texts {
+		switch s {
+		case "Valor Retenido":
+			start = i + 1
+		case "TOTAL RETENIDO":
+			end = i
+		}
+	}
+	require.True(t, start > 0 && end > start, "table not found")
+	body := texts[start:end]
+	require.Zero(t, len(body)%9, "nine runs per row: %v", body)
+	for i := 0; i < len(body); i += 9 {
+		rows = append(rows, body[i:i+9])
+	}
+	return rows, texts[end+1]
+}
+
+// The rows come as: type, number, date, fiscal period, base, tax, code,
+// percentage, amount (the column titles wrap over several runs).
+func TestWithholdingTwoSupportsRowsInOrder(t *testing.T) {
+	rows, total := withholdingRows(t, render1(t, renderers["withholding"].render, testdata(t, "authorized", "withholding_07_two_supports.xml")))
+	assert.Equal(t, [][]string{
+		{"FACTURA", "001-001-000000123", "14/11/2026", "11/2026", "120.00", "RENTA", "312", "2.00 %", "2.40"},
+		{"FACTURA", "001-001-000000123", "14/11/2026", "11/2026", "15.00", "IVA", "1", "30.00 %", "4.50"},
+		{"FACTURA", "001-001-000000124", "15/11/2026", "11/2026", "50.00", "RENTA", "312", "2.00 %", "1.00"},
+	}, rows)
+	assert.Equal(t, "7.90", total)
+}
+
+// A 1.0.0 withholding of two support documents, wrapped as authorized, prints both numbers.
+func TestWithholdingV100SeveralSupportsPrintsBoth(t *testing.T) {
+	bare, err := os.ReadFile(filepath.Join("..", "testdata", "read", "retencion_100_dos_sustentos.xml"))
+	require.NoError(t, err)
+	wrapped, err := sri.AuthorizedXML(sri.Authorization{Status: sri.StatusAuthorized, Number: "0503202507179000000000120020010000000771234567818",
+		Date: time.Date(2025, 3, 5, 9, 0, 0, 0, time.FixedZone("ECT", -5*3600)), Environment: sri.EnvironmentTest, XML: bare})
+	require.NoError(t, err)
+	texts := render1(t, renderers["withholding"].render, wrapped)
+	for _, want := range []string{"001-001-000000123", "001-001-000000124", "15.38"} {
+		assert.Contains(t, texts, want)
+	}
+	rows, total := withholdingRows(t, texts)
+	assert.Equal(t, [][]string{
+		{"FACTURA", "001-001-000000123", "03/03/2025", "03/2025", "100.00", "RENTA", "303", "10.00 %", "10.00"},
+		{"FACTURA", "001-001-000000123", "03/03/2025", "03/2025", "15.00", "IVA", "1", "30.00 %", "4.50"},
+		{"FACTURA", "001-001-000000124", "04/03/2025", "03/2025", "50.00", "RENTA", "312", "1.75 %", "0.88"},
+	}, rows)
+	assert.Equal(t, "15.38", total)
+}
+
+// A foreign supplier's three support documents print three rows, each with its own number.
+func TestWithholdingForeignThreeSupportsRows(t *testing.T) {
+	texts := render1(t, renderers["withholding"].render, testdata(t, "read", "retencion_200_tres_sustentos.xml"))
+	for _, want := range []string{"001-002-000000123", "001-002-000000124", "001-001-000000001"} {
+		assert.Contains(t, texts, want)
+	}
+	rows, total := withholdingRows(t, texts)
+	assert.Equal(t, [][]string{
+		{"FACTURA", "001-002-000000123", "10/11/2026", "11/2026", "100.00", "RENTA", "312", "1.75 %", "1.75"},
+		{"FACTURA", "001-002-000000124", "11/11/2026", "11/2026", "200.00", "RENTA", "312", "2.00 %", "4.00"},
+		{"EXTERIOR", "001-001-000000001", "14/11/2026", "11/2026", "1000.00", "RENTA", "500", "25.00 %", "250.00"},
+	}, rows)
+	assert.Equal(t, "255.75", total)
+}
+
 func TestInformativeWithholdingTotalsZero(t *testing.T) {
 	texts := render1(t, renderers["informative withholding"].render, testdata(t, "authorized", "withholding_07_informative.xml"))
 	assert.Contains(t, texts, "TOTAL RETENIDO")
@@ -233,7 +312,88 @@ func TestInvoiceTotalsOrder(t *testing.T) {
 	texts := render1(t, renderers["invoice"].render, testdata(t, "authorized", "invoice_01.xml"))
 	i := slices.Index(texts, "Subtotal 15 %")
 	require.GreaterOrEqual(t, i, 0)
-	assert.Equal(t, []string{"Subtotal 15 %", "Subtotal 0 %", "Descuento", "IVA 15 %", "VALOR TOTAL", "100.00", "18.00", "2.00", "15.00", "133.00"}, texts[i:i+10])
+	assert.Equal(t, []string{"Subtotal 15 %", "Subtotal 0 %", "Subtotal sin impuestos", "Descuento", "IVA 15 %", "VALOR TOTAL", "100.00", "18.00", "118.00", "2.00", "15.00", "133.00"}, texts[i:i+12])
+}
+
+// authorizedGolden wraps a bare golden receipt in an authorization envelope.
+func authorizedGolden(t *testing.T, golden, key string) []byte {
+	t.Helper()
+	x, err := sri.AuthorizedXML(sri.Authorization{Status: sri.StatusAuthorized, AccessKey: key, Number: key,
+		Date: time.Date(2026, 11, 18, 15, 30, 0, 0, time.UTC), Environment: sri.EnvironmentTest, XML: testdata(t, "golden", golden)})
+	require.NoError(t, err)
+	return x
+}
+
+func TestInvoicePrintsTheTipBeforeTheTotal(t *testing.T) {
+	texts := render1(t, renderers["invoice"].render, authorizedGolden(t, "invoice_01_tip.golden.xml", "1811202601179000000200110010010000000221234567811"))
+	i := slices.Index(texts, "Subtotal 15 %")
+	require.GreaterOrEqual(t, i, 0)
+	assert.Equal(t, []string{"Subtotal 15 %", "Subtotal 0 %", "Subtotal sin impuestos", "Descuento", "IVA 15 %", "Propina", "VALOR TOTAL",
+		"100.00", "18.00", "118.00", "2.00", "15.00", "5.00", "138.00"}, texts[i:i+14])
+	assert.NotContains(t, render1(t, renderers["invoice"].render, testdata(t, "authorized", "invoice_01.xml")), "Propina")
+}
+
+func labels(rows [][2]string) []string {
+	var out []string
+	for _, r := range rows {
+		out = append(out, r[0]+"="+r[1])
+	}
+	return out
+}
+
+func TestTotalsRows(t *testing.T) {
+	d := decimal.RequireFromString
+	t.Run("the nine rates in the fixed order", func(t *testing.T) {
+		var vat []sri.VATTotal
+		for _, c := range []sri.VATCode{sri.VAT13, sri.VATDifferentiated, sri.VAT0, sri.VAT12, sri.VAT14, sri.VATExempt, sri.VAT15, sri.VAT5, sri.VATNotSubject} {
+			vat = append(vat, sri.VATTotal{Code: c, Base: d("10.00"), Amount: d("1.00")})
+		}
+		got := labels(totalsRows(sri.Totals{VAT: vat, Subtotal: d("90.00"), Discount: d("0.00"), Total: d("99.00")}))
+		assert.Equal(t, []string{
+			"Subtotal 15 %=10.00", "Subtotal 14 %=10.00", "Subtotal 13 %=10.00", "Subtotal 12 %=10.00", "Subtotal 5 %=10.00",
+			"Subtotal 0 %=10.00", "Subtotal no objeto de IVA=10.00", "Subtotal exento de IVA=10.00", "Subtotal tarifa especial=10.00",
+			"Subtotal sin impuestos=90.00", "Descuento=0.00",
+			"IVA 15 %=1.00", "IVA 14 %=1.00", "IVA 13 %=1.00", "IVA 12 %=1.00", "IVA 5 %=1.00", "IVA tarifa especial=1.00",
+			"VALOR TOTAL=99.00"}, got)
+	})
+	t.Run("ICE and IRBPNR between the discount and the VAT", func(t *testing.T) {
+		got := labels(totalsRows(sri.Totals{
+			VAT:      []sri.VATTotal{{Code: sri.VAT15, Base: d("11.00"), Amount: d("1.65")}},
+			Subtotal: d("10.00"), Discount: d("0.00"), Total: d("12.67"),
+			OtherTaxes: []sri.TaxTotal{{Kind: sri.TaxICE, Code: "3051", Base: d("10.00"), Amount: d("1.00")}, {Kind: sri.TaxIRBPNR, Code: "5001", Base: d("1.00"), Amount: d("0.02")}}}))
+		assert.Equal(t, []string{"Subtotal 15 %=11.00", "Subtotal sin impuestos=10.00", "Descuento=0.00", "ICE=1.00", "IRBPNR=0.02", "IVA 15 %=1.65", "VALOR TOTAL=12.67"}, got)
+	})
+	t.Run("the tip sits between the last IVA and the total, only when not zero", func(t *testing.T) {
+		vat := []sri.VATTotal{{Code: sri.VAT15, Base: d("10.00"), Amount: d("1.50")}}
+		got := labels(totalsRows(sri.Totals{VAT: vat, Subtotal: d("10.00"), Discount: d("0.00"), Tip: d("1.00"), Total: d("12.50")}))
+		assert.Equal(t, []string{"Subtotal 15 %=10.00", "Subtotal sin impuestos=10.00", "Descuento=0.00", "IVA 15 %=1.50", "Propina=1.00", "VALOR TOTAL=12.50"}, got)
+		got = labels(totalsRows(sri.Totals{VAT: vat, Subtotal: d("10.00"), Discount: d("0.00"), Total: d("11.50")}))
+		assert.NotContains(t, got, "Propina=0.00")
+	})
+	t.Run("only 0 % has no VAT row and no 15 % subtotal", func(t *testing.T) {
+		got := labels(totalsRows(sri.Totals{VAT: []sri.VATTotal{{Code: sri.VAT0, Base: d("5.00"), Amount: d("0.00")}}, Subtotal: d("5.00"), Discount: d("0.00"), Total: d("5.00")}))
+		assert.Equal(t, []string{"Subtotal 0 %=5.00", "Subtotal sin impuestos=5.00", "Descuento=0.00", "VALOR TOTAL=5.00"}, got)
+	})
+	t.Run("the printed amounts are used as they are", func(t *testing.T) {
+		got := labels(totalsRows(sri.Totals{VAT: []sri.VATTotal{{Code: sri.VAT15, Base: d("100.03"), Amount: d("15.04")}}, Subtotal: d("100.07"), Total: d("115.11")}))
+		assert.Contains(t, got, "IVA 15 %=15.04")
+		assert.Contains(t, got, "Subtotal sin impuestos=100.07")
+	})
+}
+
+func TestInvoiceWithOtherTaxesRenders(t *testing.T) {
+	x, err := sri.AuthorizedXML(sri.Authorization{Status: sri.StatusAuthorized, AccessKey: "2011202601179000000200110010010000000311234567816",
+		Number: "2011202601179000000200110010010000000311234567816", Date: time.Date(2026, 11, 20, 14, 5, 0, 0, time.UTC),
+		Environment: sri.EnvironmentTest, XML: testdata(t, "read", "factura_ice_irbpnr.xml")})
+	require.NoError(t, err)
+	texts := render1(t, renderers["invoice"].render, x)
+	// The labels come first, then their amounts, in the same order.
+	want := []string{"Subtotal 15 %", "Subtotal sin impuestos", "Descuento", "ICE", "IRBPNR", "IVA 15 %", "VALOR TOTAL",
+		"11.00", "10.00", "0.00", "1.00", "0.02", "1.65", "12.67"}
+	i := slices.Index(texts, "Subtotal 15 %")
+	require.GreaterOrEqual(t, i, 0)
+	require.LessOrEqual(t, i+len(want), len(texts))
+	assert.Equal(t, want, texts[i:i+len(want)])
 }
 
 func TestMissingAuthorizationDateIsRefused(t *testing.T) {

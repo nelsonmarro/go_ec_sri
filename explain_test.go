@@ -32,7 +32,7 @@ func TestExplainTextsAreNeutralSpanish(t *testing.T) {
 	var all []Explanation
 	for _, code := range append(catalogCodes(), "999") {
 		all = append(all, Explain(Message{Identifier: code}))
-		for _, doc := range []DocType{DocInvoice, DocCreditNote, DocWithholding} {
+		for _, doc := range []DocType{DocInvoice, DocCreditNote, DocWithholding, DocDebitNote, DocPurchaseSettlement, DocDeliveryGuide} {
 			all = append(all, ExplainFor(doc, Message{Identifier: code}))
 		}
 	}
@@ -84,6 +84,16 @@ func TestExplainUnknown(t *testing.T) {
 // ExplainFor names the counterparty of the document: the buyer of an invoice
 // or credit note, the supplier of a withholding.
 func TestExplainFor(t *testing.T) {
+	const (
+		buyerTitle = "La identificación del comprador no es válida para el SRI"
+		dnBuyer    = "Corrige la identificación del comprador y emite la nota de débito de nuevo."
+		dnDoc      = "Revisa el número y la fecha de la factura que modifica y emite la nota de débito de nuevo."
+		psSupplier = "Corrige la identificación del proveedor y emite la liquidación de compra de nuevo."
+		sw         = "Es un error del sistema que genera el comprobante: repórtalo a quien le da soporte, con el mensaje original del SRI."
+		dgTitle    = "El SRI no reconoce la identificación del transportista o de un destinatario"
+		dgCp       = "Corrige la identificación del transportista o del destinatario y emite la guía de remisión de nuevo."
+		dgDoc      = "Revisa el tipo, el número y la fecha del documento de sustento y emite la guía de remisión de nuevo."
+	)
 	cases := []struct {
 		doc           DocType
 		code          string
@@ -105,6 +115,22 @@ func TestExplainFor(t *testing.T) {
 		{DocWithholding, "69", "supplier", "El RUC del proveedor no existe en el SRI", "El RUC del proveedor no es válido para el SRI. Corrige el proveedor y emite el comprobante de nuevo."},
 		{DocWithholding, "64", "document", "El SRI no reconoce el tipo del documento del proveedor", "Revisa el tipo, el número y la fecha del documento del proveedor (documento de sustento) y emite la retención de nuevo."},
 		{DocWithholding, "68", "document", "El SRI no encontró el documento del proveedor", "Revisa el número y la fecha del documento del proveedor (documento de sustento) y emite la retención de nuevo."},
+		{DocWithholding, "52", "document", "Los valores de la retención no cuadran con el SRI", "Revisa el porcentaje del código de retención de cada línea: debe ser el que el SRI tiene para ese código. Corrígelo y emite la retención de nuevo."},
+		{DocDebitNote, "59", "buyer", buyerTitle, dnBuyer},
+		{DocDebitNote, "62", "buyer", buyerTitle, dnBuyer},
+		{DocDebitNote, "69", "buyer", buyerTitle, dnBuyer},
+		{DocDebitNote, "64", "document", "El SRI no reconoce la factura que modifica la nota de débito", dnDoc},
+		{DocDebitNote, "68", "document", "El SRI no reconoce la factura que modifica la nota de débito", dnDoc},
+		{DocPurchaseSettlement, "59", "supplier", "El SRI no encontró la identificación del proveedor", psSupplier},
+		{DocPurchaseSettlement, "62", "supplier", "La identificación del proveedor es incorrecta", psSupplier},
+		{DocPurchaseSettlement, "69", "supplier", "El RUC del proveedor no existe en el SRI", psSupplier},
+		{DocPurchaseSettlement, "64", "support", "El SRI no reconoce el documento relacionado", sw},
+		{DocPurchaseSettlement, "68", "support", "El SRI no reconoce el documento relacionado", sw},
+		{DocDeliveryGuide, "59", "counterparty", dgTitle, dgCp},
+		{DocDeliveryGuide, "62", "counterparty", dgTitle, dgCp},
+		{DocDeliveryGuide, "69", "counterparty", dgTitle, dgCp},
+		{DocDeliveryGuide, "64", "document", "El SRI no reconoce el documento de sustento del traslado", dgDoc},
+		{DocDeliveryGuide, "68", "document", "El SRI no reconoce el documento de sustento del traslado", dgDoc},
 	}
 	for _, c := range cases {
 		t.Run(string(c.doc)+"/"+c.code, func(t *testing.T) {
@@ -119,7 +145,7 @@ func TestExplainFor(t *testing.T) {
 			assert.Equal(t, Explain(m), ExplainFor(DocSalesNote, m), code)
 			assert.Equal(t, Explain(m), ExplainFor("", m), code)
 		}
-		for _, doc := range []DocType{DocInvoice, DocCreditNote, DocWithholding} {
+		for _, doc := range []DocType{DocInvoice, DocCreditNote, DocWithholding, DocDebitNote, DocPurchaseSettlement, DocDeliveryGuide} {
 			m := Message{Identifier: "45", Text: "SECUENCIAL REGISTRADO"}
 			assert.Equal(t, Explain(m), ExplainFor(doc, m))
 		}

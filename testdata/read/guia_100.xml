@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<autorizacion>
+  <estado>AUTORIZADO</estado>
+  <numeroAutorizacion>2502202506179000000200110020030000000128765432110</numeroAutorizacion>
+  <fechaAutorizacion>2025-02-25T09:15:00-05:00</fechaAutorizacion>
+  <ambiente>PRUEBAS</ambiente>
+  <comprobante><![CDATA[<?xml version="1.0" encoding="UTF-8"?>
+<guiaRemision id="comprobante" version="1.0.0">
+  <infoTributaria>
+    <ambiente>1</ambiente>
+    <tipoEmision>1</tipoEmision>
+    <razonSocial>NEGOCIO DE PRUEBA S.A.</razonSocial>
+    <nombreComercial>NEGOCIO</nombreComercial>
+    <ruc>1790000002001</ruc>
+    <claveAcceso>2502202506179000000200110020030000000128765432110</claveAcceso>
+    <codDoc>06</codDoc>
+    <estab>002</estab>
+    <ptoEmi>003</ptoEmi>
+    <secuencial>000000012</secuencial>
+    <dirMatriz>Av. Colón 45</dirMatriz>
+  </infoTributaria>
+  <infoGuiaRemision>
+    <dirEstablecimiento>Calle Bodega 9</dirEstablecimiento>
+    <dirPartida>Calle Bodega 9, Quito</dirPartida>
+    <razonSocialTransportista>TRANSPORTES ANDINOS S.A.</razonSocialTransportista>
+    <tipoIdentificacionTransportista>04</tipoIdentificacionTransportista>
+    <rucTransportista>1790000000001</rucTransportista>
+    <obligadoContabilidad>NO</obligadoContabilidad>
+    <contribuyenteEspecial>5368</contribuyenteEspecial>
+    <fechaIniTransporte>25/02/2025</fechaIniTransporte>
+    <fechaFinTransporte>27/02/2025</fechaFinTransporte>
+    <placa>ABC-123</placa>
+  </infoGuiaRemision>
+  <destinatarios>
+    <destinatario>
+      <identificacionDestinatario>1700000001</identificacionDestinatario>
+      <razonSocialDestinatario>MARÍA LÓPEZ</razonSocialDestinatario>
+      <dirDestinatario>Av. 10 de Agosto 55, Ambato</dirDestinatario>
+      <motivoTraslado>Venta</motivoTraslado>
+      <codDocSustento>01</codDocSustento>
+      <numDocSustento>001002000000045</numDocSustento>
+      <numAutDocSustento>1234567890</numAutDocSustento>
+      <fechaEmisionDocSustento>24/02/2025</fechaEmisionDocSustento>
+      <detalles>
+        <detalle>
+          <codigoInterno>P-100</codigoInterno>
+          <codigoAdicional>AUX-1</codigoAdicional>
+          <descripcion>Silla de oficina</descripcion>
+          <cantidad>3.00</cantidad>
+        </detalle>
+        <detalle>
+          <descripcion>Mesa</descripcion>
+          <cantidad>10.50</cantidad>
+        </detalle>
+      </detalles>
+    </destinatario>
+    <destinatario>
+      <identificacionDestinatario>1790000000001</identificacionDestinatario>
+      <razonSocialDestinatario>ALMACENES DEL SUR S.A.</razonSocialDestinatario>
+      <dirDestinatario>Calle Larga 1, Cuenca</dirDestinatario>
+      <motivoTraslado>Traslado entre bodegas</motivoTraslado>
+      <codEstabDestino>002</codEstabDestino>
+      <ruta>Quito - Cuenca</ruta>
+      <detalles>
+        <detalle>
+          <codigoInterno>P-200</codigoInterno>
+          <descripcion>Archivador</descripcion>
+          <cantidad>20.00</cantidad>
+        </detalle>
+      </detalles>
+    </destinatario>
+  </destinatarios>
+  <infoAdicional>
+    <campoAdicional nombre="Observación">Frágil</campoAdicional>
+  </infoAdicional>
+</guiaRemision>]]></comprobante>
+</autorizacion>

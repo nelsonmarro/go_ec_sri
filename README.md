@@ -17,7 +17,7 @@ Requiere Go 1.27 o superior (la v0.1.0 pedía 1.26.1).
 | Paquete | Qué hace |
 |---|---|
 | `github.com/nelsonmarro/go_ec_sri` (`sri`) | Clave de acceso, tipos, validación, XML de factura (01), liquidación de compra (03), nota de crédito (04), nota de débito (05), guía de remisión (06) y retención (07), lectura de esos XML (con lo que no se modela en `Unmodeled`), sobre `<autorizacion>`, catálogos (tarifas de IVA, formas de pago, países) y explicación de mensajes del SRI. |
-| `.../sign` | Firma XAdES-BES (SHA-1, lo que acepta el SRI) desde un `.p12` en memoria; `Inspect` lo valida. |
+| `.../sign` | Firma XAdES-BES (SHA-1, lo que acepta el SRI) desde un `.p12` en memoria; `Inspect` valida el `.p12` y lee su vigencia, su emisor y la identificación del titular. |
 | `.../soap` | Cliente de recepción y autorización. Una llamada por método; sin reintentos ni sondeo. |
 | `.../ride` | RIDE en PDF de los seis comprobantes autorizados, con el texto medido con la letra real (sin que se encime) y el trazado del anexo 2 de la ficha técnica. |
 
@@ -265,6 +265,42 @@ sri.Withholding{Supports: []sri.SupportDocument{{
 
 **Lista de lo que desapareció de la API de la v0.1.0** (todo lo demás de `sri`, `ride`, `sign` y `soap` sigue igual): `Line.TaxRate`, `Totals.Subtotal0`, `Totals.Subtotal15`, `Withholding.Support`, `Withholding.Lines`, `SupportDocument.Subtotal0`, `SupportDocument.Subtotal15`, `SupportDocument.IVA` y el tipo `Plan` (ahora `Reissue`). Lo nuevo (comprobantes 03, 05 y 06 —la nota de débito con su desglose de IVA en `DebitNote.VAT []VATBase`—, `Tax`, ICE, exportación, reembolsos, países, `Unmodeled`) no necesita migración.
 
+## Titular del certificado
+
+`sign.Inspect` lee también quién es el titular del certificado con el que `Sign` firma (el que corresponde a la clave privada):
+
+```go
+cert, err := sign.Inspect(p12, password)
+if err != nil {
+	return err
+}
+if cert.Holder.Readable() {
+	// cert.Holder.Kind es sign.HolderIDRUC o sign.HolderIDCedula
+	if !cert.Holder.MatchesRUC("1790000002001") {
+		// el certificado es de otro contribuyente
+	}
+}
+```
+
+`MatchesRUC` compara un RUC con un RUC y una cédula con la cédula más `001`. Un titular ilegible (`Holder.Kind == sign.HolderIDUnreadable`) no es un error: quien llama decide qué hacer.
+
+### Entidades relevadas
+
+| Entidad | Emisor | Dónde está la identificación | Certificados | Regla |
+|---|---|---|---|---|
+| Security Data | `CN=AUTORIDAD DE CERTIFICACION SUBCA-2 SECURITY DATA,O=SECURITY DATA S.A. 2,C=EC` (CN, O y país `EC` deben coincidir; es la cadena exacta de `Certificate.Issuer`) | extensión `1.3.6.1.4.1.37746.3.11`, UTF8String con el RUC de 13 dígitos | de sociedad | `security_data` (`sign.AuthoritySecurityData`) |
+
+Cualquier otro certificado, incluida la persona natural de esa entidad, se informa como ilegible: no es un error.
+
+`HolderID.Authority` es la regla que reconoció al emisor. Hay dos estados ilegibles distintos: si ninguna regla reconoció al emisor, `Authority` queda vacío; si una regla lo reconoció pero no halló una identificación válida, `Authority` trae su nombre (por ejemplo `security_data`) y `Kind` queda vacío.
+
+`HolderID` implementa `String`, `GoString`, `slog.LogValuer` y `json.Marshaler` sin el número. Está garantizado que `%v`, `%+v` y `%#v`, los manejadores de texto y JSON de `slog` y `encoding/json` (de un `HolderID`, de un `Certificate` o de una estructura que los contenga) muestran el tipo y la entidad (`ruc:[redacted] authority=security_data`; en JSON `{"kind":"ruc","authority":"security_data"}`), nunca la identificación. El número se lee del campo `Number`, a propósito. No hay `UnmarshalJSON`.
+
+**Advertencias.**
+
+- La librería no valida la cadena de confianza: la identificación se lee, no se autentica. El titular leído no prueba que el certificado sea auténtico.
+- Para agregar una entidad hace falta una entrada en `sign/holder_rules.go` y sus pruebas, a partir de certificados reales cuya estructura se relevó, nunca de documentación de terceros.
+
 ## Prueba contra el SRI real
 
 Las pruebas normales no usan la red. La de integración llama al ambiente de pruebas del SRI y nunca al de producción (se niega a correr si una URL o una clave de acceso no es de pruebas):
@@ -273,7 +309,7 @@ Las pruebas normales no usan la red. La de integración llama al ambiente de pru
 go test -tags sriintegration -run TestSRIAcceptance ./soap/ -v
 ```
 
-Sin variables se salta. Cada documento es un subtest independiente. Una falla de red salta el subtest; cualquier otro error de envío o de autorización lo hace fallar. Si la red falla después de que el SRI tomó un secuencial, el operador debe subir a mano el valor de `SRI_TEST_LAST_*` de ese tipo antes de repetir; si no, el siguiente intento repite un secuencial ya usado. Variables (nada de esto se escribe en el repositorio; la clave del certificado nunca se imprime):
+Sin las tres variables (ruta, clave y RUC) se salta. Cada documento es un subtest independiente. Una falla de red salta el subtest; cualquier otro error de envío o de autorización lo hace fallar. Si la red falla después de que el SRI tomó un secuencial, el operador debe subir a mano el valor de `SRI_TEST_LAST_*` de ese tipo antes de repetir; si no, el siguiente intento repite un secuencial ya usado. Variables (nada de esto se escribe en el repositorio; la clave del certificado nunca se imprime):
 
 | Variable | Uso |
 |---|---|
@@ -286,6 +322,14 @@ Sin variables se salta. Cada documento es un subtest independiente. Una falla de
 | `SRI_TEST_ENVIRONMENT` | si se define, debe decir pruebas (`1`, `test` o `pruebas`); con otro valor la prueba se niega a correr |
 | `SRI_TEST_EXPLORE_FOREIGN_NO_PAYMENT` | `true` activa el caso exploratorio de una retención a un proveedor del exterior sin `ForeignPayment` (solo informa) |
 | `SRI_TEST_EXPLORE_RIMPE_POPULAR`, `SRI_TEST_EXPLORE_RIMPE_ENTREPRENEUR` | `true` activa el caso de una factura con la leyenda RIMPE de negocio popular o de emprendedor (solo informan, nunca fallan la suite) |
+
+Con las mismas variables `SRI_TEST_P12_PATH`, `SRI_TEST_P12_PASSWORD` y `SRI_TEST_RUC`, una prueba aparte comprueba que la regla de titular lee la identificación de un certificado real:
+
+```
+go test -tags sriintegration -run TestRealCertificateHolder ./sign/ -v
+```
+
+Sin las tres variables (ruta, clave y RUC) se salta. Si el titular es legible y coincide con el RUC, pasa y registra solo el tipo y la entidad; si es legible y no coincide, falla (la regla está mal); si es ilegible, se salta indicando solo la entidad. Nunca imprime la identificación, el sujeto, la ruta ni la clave.
 
 ## Licencia
 

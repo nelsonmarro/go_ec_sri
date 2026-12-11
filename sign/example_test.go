@@ -35,4 +35,9 @@ func ExampleInspect() {
 		return
 	}
 	fmt.Println(cert.Subject, cert.NotAfter.Format("2006-01-02"))
+
+	// An unreadable holder is not an error: the caller decides what to do.
+	// The trust chain is not validated, so this is not proof of authenticity.
+	ruc := "1790000002001"
+	fmt.Println(cert.Holder.Readable(), cert.Holder.MatchesRUC(ruc))
 }

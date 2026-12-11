@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.3.0 (2026-12-10)
+
+### Nuevo
+
+- `sign.Certificate.Issuer` y `sign.Certificate.Holder`: `Inspect` devuelve el emisor y la identificación del titular del certificado con el que `Sign` firma.
+- `sign.HolderID`, `sign.HolderIDKind` y sus constantes (`HolderIDUnreadable`, `HolderIDRUC`, `HolderIDCedula`), con `Readable` y `MatchesRUC`.
+- `sign.AuthoritySecurityData` (`security_data`), el nombre de la entidad en `HolderID.Authority`.
+- `HolderID` implementa `String`, `GoString`, `slog.LogValuer` y `json.Marshaler` sin el número (`ruc:[redacted]`): imprimir (`%v`, `%+v`, `%#v`), registrar (`slog` de texto y JSON) o codificar a JSON un `HolderID` o un `Certificate` no emite la identificación; el número se lee del campo `Number`. No hay `UnmarshalJSON`.
+- Entidades relevadas: Security Data (certificados de sociedad, regla `security_data`; exige CN, O y país `EC` del emisor). Cualquier otro certificado se informa como ilegible, no como error. La cadena de confianza no se valida.
+
+### Cambios incompatibles
+
+- `sign.Certificate` gana dos campos (`Issuer` y `Holder`): un literal sin nombres de campo deja de compilar (como pasó con `LineTotals` en la v0.2.0). Nada más cambia: `Sign` y los errores son los mismos.
+
 ## v0.2.0 (2026-12-01)
 
 Probada contra el ambiente de pruebas del SRI el 2026-12-01, todo autorizado: factura con varias tarifas y propina; factura con ICE e IRBPNR, con unidad, detalles y guía de remisión, de exportación y con reembolsos; facturas con cada leyenda RIMPE (emprendedor y negocio popular); notas de crédito con `ExactVAT` (±1 centavo) y con ICE; notas de débito con ICE y con dos tarifas de IVA; liquidación de compra, también con reembolsos; guía de remisión; y retenciones con dos sustentos, con pago al exterior, sobre un sustento con ICE e IRBPNR y sobre una factura con propina.

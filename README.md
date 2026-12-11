@@ -289,8 +289,11 @@ if cert.Holder.Readable() {
 | Entidad | Emisor | Dónde está la identificación | Certificados | Regla |
 |---|---|---|---|---|
 | Security Data | `CN=AUTORIDAD DE CERTIFICACION SUBCA-2 SECURITY DATA,O=SECURITY DATA S.A. 2,C=EC` (CN, O y país `EC` deben coincidir; es la cadena exacta de `Certificate.Issuer`) | extensión `1.3.6.1.4.1.37746.3.11`, UTF8String con el RUC de 13 dígitos | de sociedad | `security_data` (`sign.AuthoritySecurityData`) |
+| Uanataca | `CN=UANATACA CA2 2016,OU=TSP-UANATACA,O=UANATACA S.A.,L=Barcelona (see current address at www.uanataca.com/address),C=ES,2.5.4.97=VATES-A66721499` (CN, O y país `ES` deben coincidir; es la cadena exacta de `Certificate.Issuer`) | atributo del sujeto `organizationIdentifier` (OID `2.5.4.97`), una sola vez: `TINEC-` + RUC de 13 dígitos (persona natural) o `VATEC-` + RUC de 13 dígitos (miembro de empresa, representante legal y persona jurídica); el prefijo distingue mayúsculas y el RUC debe ser válido | persona natural, miembro de empresa, representante legal y persona jurídica | `uanataca` (`sign.AuthorityUanataca`) |
 
-Cualquier otro certificado, incluida la persona natural de esa entidad, se informa como ilegible: no es un error.
+Fuentes de la regla de Uanataca: la Declaración de Prácticas de Certificación de la entidad, v4.0 del 2026-05-11 (§1.2.1 y §3.1.1), y sus ocho certificados de prueba públicos (https://web.uanataca.com/ec/certificados-prueba/). Del certificado de Uanataca solo se lee `organizationIdentifier`: el `serialNumber` del sujeto (`IDCEC-` + la cédula del firmante) no se usa, porque en un miembro de empresa o un representante es la cédula del firmante y no el RUC del contribuyente, y las extensiones propias `1.3.6.1.4.1.47286.…` no están documentadas y tampoco se leen. Es ilegible (con `Authority` `uanataca`) un certificado sin `organizationIdentifier`, con dos, con otro prefijo (por ejemplo `VATES-`), en minúsculas, con espacios, con 10 dígitos, con un RUC inválido o que no sea texto; nunca se recurre al `serialNumber`. Un certificado con otro emisor (otro CN, otra O u otro país) no tiene regla.
+
+Cualquier otro certificado, incluida la persona natural de Security Data, se informa como ilegible: no es un error.
 
 `HolderID.Authority` es la regla que reconoció al emisor. Hay dos estados ilegibles distintos: si ninguna regla reconoció al emisor, `Authority` queda vacío; si una regla lo reconoció pero no halló una identificación válida, `Authority` trae su nombre (por ejemplo `security_data`) y `Kind` queda vacío.
 
@@ -299,7 +302,7 @@ Cualquier otro certificado, incluida la persona natural de esa entidad, se infor
 **Advertencias.**
 
 - La librería no valida la cadena de confianza: la identificación se lee, no se autentica. El titular leído no prueba que el certificado sea auténtico.
-- Para agregar una entidad hace falta una entrada en `sign/holder_rules.go` y sus pruebas, a partir de certificados reales cuya estructura se relevó, nunca de documentación de terceros.
+- Para agregar una entidad hace falta una entrada en `sign/holder_rules.go` y sus pruebas, a partir de certificados reales cuya estructura se relevó y de la documentación que la propia entidad publica (su declaración de prácticas y sus certificados de prueba), nunca de suposiciones.
 
 ## Prueba contra el SRI real
 

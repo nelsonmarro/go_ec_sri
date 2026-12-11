@@ -14,7 +14,7 @@ import (
 // from. Anything not surveyed is unreadable: there is no generic fallback.
 // The authority name is stable (lowercase with underscores) because callers
 // may store or compare it.
-func holderRules() []holderRule { return []holderRule{securityDataRule} }
+func holderRules() []holderRule { return []holderRule{securityDataRule, uanatacaRule} }
 
 // AuthoritySecurityData is the HolderID.Authority of the Security Data rule.
 const AuthoritySecurityData = "security_data"

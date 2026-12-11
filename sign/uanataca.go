@@ -1,0 +1,57 @@
+package sign
+
+import (
+	"crypto/x509"
+	"encoding/asn1"
+	"slices"
+	"strings"
+
+	sri "github.com/nelsonmarro/go_ec_sri"
+)
+
+// AuthorityUanataca is the HolderID.Authority of the Uanataca rule.
+const AuthorityUanataca = "uanataca"
+
+const uanatacaIssuerCN = "UANATACA CA2 2016"
+
+// oidOrganizationIdentifier is the X.520 organizationIdentifier attribute.
+// Go's pkix.Name has no field for it, so it is read from Subject.Names.
+var oidOrganizationIdentifier = asn1.ObjectIdentifier{2, 5, 4, 97}
+
+// uanatacaRule recognises the surveyed Uanataca sub-CA (CN, O and country ES)
+// and reads the RUC from the subject attribute organizationIdentifier
+// (2.5.4.97): "TINEC-" (natural person) or "VATEC-" (organization) followed by
+// the 13-digit RUC. The subject serialNumber (the signer's cédula) and the
+// proprietary extensions under 1.3.6.1.4.1.47286 are deliberately never read.
+var uanatacaRule = holderRule{
+	authority: AuthorityUanataca,
+	applies: func(c *x509.Certificate) bool {
+		return c.Issuer.CommonName == uanatacaIssuerCN &&
+			slices.Equal(c.Issuer.Organization, []string{"UANATACA S.A."}) &&
+			slices.Equal(c.Issuer.Country, []string{"ES"})
+	},
+	read: func(c *x509.Certificate) (HolderIDKind, string, bool) {
+		var values []any
+		for _, n := range c.Subject.Names {
+			if n.Type.Equal(oidOrganizationIdentifier) {
+				values = append(values, n.Value)
+			}
+		}
+		if len(values) != 1 {
+			return HolderIDUnreadable, "", false
+		}
+		s, ok := values[0].(string)
+		if !ok {
+			return HolderIDUnreadable, "", false
+		}
+		for _, prefix := range []string{"TINEC-", "VATEC-"} {
+			if rest, found := strings.CutPrefix(s, prefix); found {
+				if !sri.ValidRUC(rest) {
+					return HolderIDUnreadable, "", false
+				}
+				return HolderIDRUC, rest, true
+			}
+		}
+		return HolderIDUnreadable, "", false
+	},
+}

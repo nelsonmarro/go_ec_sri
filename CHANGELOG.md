@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.4.0 (2026-12-10)
+
+### Nuevo
+
+- Segunda regla de titular en `sign.Inspect`: Uanataca (`CN=UANATACA CA2 2016`, `O=UANATACA S.A.`, país `ES`). Lee el RUC del atributo del sujeto `organizationIdentifier` (`2.5.4.97`): `TINEC-` o `VATEC-` seguido de un RUC válido de 13 dígitos; `Kind` siempre es `HolderIDRUC`. Cualquier otro caso (falta, dos atributos, otro prefijo, minúsculas, 10 dígitos, RUC inválido) es ilegible con `Authority` `uanataca`. No se lee el `serialNumber` ni las extensiones propias.
+- `sign.AuthorityUanataca` (`uanataca`).
+- Fuentes: la Declaración de Prácticas de Certificación de Uanataca v4.0 (2026-05-11, §1.2.1 y §3.1.1) y sus ocho certificados de prueba públicos (https://web.uanataca.com/ec/certificados-prueba/).
+
+### Cambios de comportamiento
+
+- Para los certificados emitidos por `UANATACA CA2 2016`, `Holder.Authority` pasa de vacío a `uanataca` y la identificación pasa a ser legible. Quien trataba el titular ilegible de forma especial debe revisarlo.
+
 ## v0.3.0 (2026-12-10)
 
 ### Nuevo

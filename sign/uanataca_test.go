@@ -31,7 +31,8 @@ func TestReadHolderUanatacaOtherIssuers(t *testing.T) {
 			n.CommonName = cn
 			_, cert := newTestCert(t, testCertSpec{subject: "TITULAR DE PRUEBA", issuer: &n, notBefore: nb,
 				subjectExtra: []pkix.AttributeTypeAndValue{orgID("TINEC-1790000002001")}})
-			require.Equal(t, HolderID{}, readHolder(cert))
+			// no specific rule applies: the national profile reads the subject
+			require.Equal(t, HolderID{Kind: HolderIDRUC, Number: "1790000002001", Authority: "perfil_nacional"}, readHolder(cert))
 		})
 	}
 }
@@ -51,6 +52,7 @@ func readHolderUanatacaFor(t *testing.T, issuer pkix.Name) {
 
 	unreadable := HolderID{Authority: "uanataca"}
 	ruc1 := HolderID{Kind: HolderIDRUC, Number: "1790000002001", Authority: "uanataca"}
+	profile1 := HolderID{Kind: HolderIDRUC, Number: "1790000002001", Authority: "perfil_nacional"}
 	ruc2 := HolderID{Kind: HolderIDRUC, Number: "1790000003001", Authority: "uanataca"}
 	sn := pkix.AttributeTypeAndValue{Type: oidSerialNumber, Value: "IDCEC-1700000001"}
 
@@ -88,11 +90,11 @@ func readHolderUanatacaFor(t *testing.T, issuer pkix.Name) {
 		{"empty value", testCertSpec{issuer: &ua, subjectExtra: []pkix.AttributeTypeAndValue{orgID("")}}, unreadable},
 		{"non-string value", testCertSpec{issuer: &ua, subjectExtra: []pkix.AttributeTypeAndValue{orgID(1790000002001)}}, unreadable},
 		{"two attributes", testCertSpec{issuer: &ua, subjectExtra: []pkix.AttributeTypeAndValue{orgID("TINEC-1790000002001"), orgID("VATEC-1790000003001")}}, unreadable},
-		{"issuer other country", testCertSpec{issuer: otherCountry, subjectExtra: []pkix.AttributeTypeAndValue{orgID("TINEC-1790000002001")}}, HolderID{}},
-		{"issuer two countries", testCertSpec{issuer: twoCountries, subjectExtra: []pkix.AttributeTypeAndValue{orgID("TINEC-1790000002001")}}, HolderID{}},
-		{"issuer other organization", testCertSpec{issuer: otherOrg, subjectExtra: []pkix.AttributeTypeAndValue{orgID("TINEC-1790000002001")}}, HolderID{}},
-		{"issuer other common name", testCertSpec{issuer: otherCN, subjectExtra: []pkix.AttributeTypeAndValue{orgID("TINEC-1790000002001")}}, HolderID{}},
-		{"self-signed with attribute", testCertSpec{subjectExtra: []pkix.AttributeTypeAndValue{orgID("TINEC-1790000002001")}}, HolderID{}},
+		{"issuer other country", testCertSpec{issuer: otherCountry, subjectExtra: []pkix.AttributeTypeAndValue{orgID("TINEC-1790000002001")}}, profile1},
+		{"issuer two countries", testCertSpec{issuer: twoCountries, subjectExtra: []pkix.AttributeTypeAndValue{orgID("TINEC-1790000002001")}}, profile1},
+		{"issuer other organization", testCertSpec{issuer: otherOrg, subjectExtra: []pkix.AttributeTypeAndValue{orgID("TINEC-1790000002001")}}, profile1},
+		{"issuer other common name", testCertSpec{issuer: otherCN, subjectExtra: []pkix.AttributeTypeAndValue{orgID("TINEC-1790000002001")}}, profile1},
+		{"self-signed with attribute", testCertSpec{subjectExtra: []pkix.AttributeTypeAndValue{orgID("TINEC-1790000002001")}}, profile1},
 		{
 			"proprietary extension with a different RUC is ignored",
 			testCertSpec{issuer: &ua, subjectExtra: []pkix.AttributeTypeAndValue{orgID("VATEC-1790000003001")}, extensions: []pkix.Extension{utf8Ext(t, oidUanatacaRUC, "1790000002001")}},
@@ -132,7 +134,7 @@ func TestInspectUanatacaCA2021Certificate(t *testing.T) {
 	assert.Equal(t, "CN=UANATACA CA2 2021,OU=TSP-UANATACA,O=UANATACA S.A.,L=Barcelona,C=ES,2.5.4.97=VATES-A66721499", c.Issuer)
 }
 
-func TestSecurityDataUnaffectedByUanatacaSubjectAttribute(t *testing.T) {
+func TestSecurityDataConflictWithSubjectAttributeIsUnreadable(t *testing.T) {
 	sd := securityDataIssuer
 	_, cert := newTestCert(t, testCertSpec{
 		subject:      "TITULAR DE PRUEBA",
@@ -141,7 +143,7 @@ func TestSecurityDataUnaffectedByUanatacaSubjectAttribute(t *testing.T) {
 		subjectExtra: []pkix.AttributeTypeAndValue{orgID("VATEC-1790000003001")},
 		extensions:   []pkix.Extension{utf8Ext(t, oidRUC, "1790000002001")},
 	})
-	require.Equal(t, HolderID{Kind: HolderIDRUC, Number: "1790000002001", Authority: "security_data"}, readHolder(cert))
+	require.Equal(t, HolderID{Authority: "security_data"}, readHolder(cert))
 }
 
 func TestUanatacaHolderMatchesRUC(t *testing.T) {

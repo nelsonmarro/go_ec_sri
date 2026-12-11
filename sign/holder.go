@@ -93,7 +93,9 @@ type holderRule struct {
 // readHolder applies the first rule that recognises the certificate's issuer.
 // A rule never falls through to the next one: if it recognises the issuer but
 // cannot read a valid identification, the result is unreadable but keeps the
-// authority. No rule recognising the issuer gives the zero HolderID.
+// authority. If no rule recognises the issuer, the national certificate
+// profile is tried (Authority "perfil_nacional"); failing that the result is
+// the zero HolderID.
 func readHolder(c *x509.Certificate) HolderID {
 	return readHolderWith(holderRules(), c)
 }
@@ -124,6 +126,9 @@ func readHolderWith(rules []holderRule, c *x509.Certificate) HolderID {
 		}
 		h.Kind, h.Number = kind, number
 		return h
+	}
+	if ruc, ok := nationalProfileRUC(c); ok {
+		return HolderID{Kind: HolderIDRUC, Number: ruc, Authority: AuthorityNationalProfile}
 	}
 	return HolderID{}
 }

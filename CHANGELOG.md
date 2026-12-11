@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.5.0 (2026-12-11)
+
+### Nuevo
+
+- Regla general de titular por el perfil nacional de certificados (Norma Técnica ARCOTEL-2024-0176, agosto de 2024, apartado «1.6 Subject»): se lee el `Organization Identifier` (`2.5.4.97`) del sujeto, `TINEC-` o `VATEC-` + RUC válido, un solo atributo, de cualquier entidad sin regla específica.
+- `sign.AuthorityNationalProfile` (`perfil_nacional`).
+- Security Data combina la extensión `1.3.6.1.4.1.37746.3.11` con el perfil nacional: una sola fuente o las dos iguales dan ese RUC; las dos válidas y distintas, o ninguna, son ilegibles (`security_data`).
+
+### Cambios de comportamiento
+
+- Los certificados de entidades sin regla específica que siguen el perfil nacional pasan de ilegibles a legibles, con `Authority` `perfil_nacional`. Esto incluye a emisores que antes no tenían regla (por ejemplo otras variantes del nombre de Uanataca).
+- Los certificados de Security Data que llevan el RUC solo en el sujeto pasan a ser legibles; si la extensión y el sujeto declaran RUC distintos, son ilegibles. Una extensión privada presente pero mal formada (o que no es un RUC válido) también los vuelve ilegibles, aunque el sujeto lleve un RUC válido del perfil.
+- Un certificado autofirmado o de emisor desconocido que sigue el perfil nacional ahora se lee como `perfil_nacional` (la cadena de confianza no se valida).
+- La regla general lee lo que el certificado declara: la cadena de confianza sigue sin validarse.
+
 ## v0.4.1 (2026-12-10)
 
 ### Correcciones

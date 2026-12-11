@@ -12,13 +12,18 @@ import (
 // AuthorityUanataca is the HolderID.Authority of the Uanataca rule.
 const AuthorityUanataca = "uanataca"
 
-const uanatacaIssuerCN = "UANATACA CA2 2016"
+// Surveyed issuing CAs: the 2016 sub-CA and the 2021 sub-CA listed in the CA's
+// practice statements. Matched exactly, never by prefix.
+const (
+	uanatacaIssuerCN2016 = "UANATACA CA2 2016"
+	uanatacaIssuerCN2021 = "UANATACA CA2 2021"
+)
 
 // oidOrganizationIdentifier is the X.520 organizationIdentifier attribute.
 // Go's pkix.Name has no field for it, so it is read from Subject.Names.
 var oidOrganizationIdentifier = asn1.ObjectIdentifier{2, 5, 4, 97}
 
-// uanatacaRule recognises the surveyed Uanataca sub-CA (CN, O and country ES)
+// uanatacaRule recognises the surveyed Uanataca sub-CAs (CN, O and country ES)
 // and reads the RUC from the subject attribute organizationIdentifier
 // (2.5.4.97): "TINEC-" (natural person) or "VATEC-" (organization) followed by
 // the 13-digit RUC. The subject serialNumber (the signer's cédula) and the
@@ -26,7 +31,7 @@ var oidOrganizationIdentifier = asn1.ObjectIdentifier{2, 5, 4, 97}
 var uanatacaRule = holderRule{
 	authority: AuthorityUanataca,
 	applies: func(c *x509.Certificate) bool {
-		return c.Issuer.CommonName == uanatacaIssuerCN &&
+		return (c.Issuer.CommonName == uanatacaIssuerCN2016 || c.Issuer.CommonName == uanatacaIssuerCN2021) &&
 			slices.Equal(c.Issuer.Organization, []string{"UANATACA S.A."}) &&
 			slices.Equal(c.Issuer.Country, []string{"ES"})
 	},

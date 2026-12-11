@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.4.1 (2026-12-10)
+
+### Correcciones
+
+- Los certificados emitidos por `UANATACA CA2 2021` no se podían leer en v0.4.0: la regla de Uanataca solo reconocía `UANATACA CA2 2016`. Ahora reconoce ambas autoridades, con el CN exacto (no `UANATACA CA1 2021`, otros años ni prefijos), `O=UANATACA S.A.` y país `ES`.
+
 ## v0.4.0 (2026-12-10)
 
 ### Nuevo

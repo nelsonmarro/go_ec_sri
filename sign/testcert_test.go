@@ -73,6 +73,16 @@ var uanatacaIssuer = pkix.Name{
 	ExtraNames:         []pkix.AttributeTypeAndValue{{Type: testOIDOrganizationIdentifier, Value: "VATES-A66721499"}},
 }
 
+// uanatacaIssuer2021 is the issuer name of the subordinate CA "UANATACA CA2 2021".
+var uanatacaIssuer2021 = pkix.Name{
+	CommonName:         "UANATACA CA2 2021",
+	OrganizationalUnit: []string{"TSP-UANATACA"},
+	Organization:       []string{"UANATACA S.A."},
+	Locality:           []string{"Barcelona"},
+	Country:            []string{"ES"},
+	ExtraNames:         []pkix.AttributeTypeAndValue{{Type: testOIDOrganizationIdentifier, Value: "VATES-A66721499"}},
+}
+
 // orgID builds a subject organizationIdentifier attribute with the given value.
 func orgID(value any) pkix.AttributeTypeAndValue {
 	return pkix.AttributeTypeAndValue{Type: testOIDOrganizationIdentifier, Value: value}

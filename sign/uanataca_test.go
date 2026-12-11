@@ -15,10 +15,32 @@ func TestAuthorityUanatacaLiteral(t *testing.T) {
 }
 
 func TestReadHolderUanataca(t *testing.T) {
+	for _, issuer := range []struct {
+		name   string
+		issuer pkix.Name
+	}{{"CA2 2016", uanatacaIssuer}, {"CA2 2021", uanatacaIssuer2021}} {
+		t.Run(issuer.name, func(t *testing.T) { readHolderUanatacaFor(t, issuer.issuer) })
+	}
+}
+
+func TestReadHolderUanatacaOtherIssuers(t *testing.T) {
 	nb := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	ua := uanatacaIssuer
+	for _, cn := range []string{"UANATACA CA1 2021", "UANATACA CA1 2016", "UANATACA CA2 2022", "UANATACA CA2 2020", "UANATACA CA2", "UANATACA CA2 20211", "UANATACA CA2 2021 X", "UANATACA CA2 2016 X", "uanataca ca2 2021", " UANATACA CA2 2021"} {
+		t.Run(cn, func(t *testing.T) {
+			n := uanatacaIssuer2021
+			n.CommonName = cn
+			_, cert := newTestCert(t, testCertSpec{subject: "TITULAR DE PRUEBA", issuer: &n, notBefore: nb,
+				subjectExtra: []pkix.AttributeTypeAndValue{orgID("TINEC-1790000002001")}})
+			require.Equal(t, HolderID{}, readHolder(cert))
+		})
+	}
+}
+
+func readHolderUanatacaFor(t *testing.T, issuer pkix.Name) {
+	nb := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	ua := issuer
 	withIssuer := func(mod func(*pkix.Name)) *pkix.Name {
-		n := uanatacaIssuer
+		n := issuer
 		mod(&n)
 		return &n
 	}
@@ -95,6 +117,19 @@ func TestReadHolderUanataca(t *testing.T) {
 			require.Equal(t, tc.want, readHolder(cert))
 		})
 	}
+}
+
+func TestInspectUanatacaCA2021Certificate(t *testing.T) {
+	ua := uanatacaIssuer2021
+	key, cert := newTestCert(t, testCertSpec{
+		subject: "TITULAR DE PRUEBA", issuer: &ua,
+		notBefore:    time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC),
+		subjectExtra: []pkix.AttributeTypeAndValue{{Type: oidSerialNumber, Value: "IDCEC-1700000001"}, orgID("TINEC-1790000002001")},
+	})
+	c, err := Inspect(encodeTestP12(t, key, cert, nil), testPassphrase)
+	require.NoError(t, err)
+	assert.Equal(t, HolderID{HolderIDRUC, "1790000002001", "uanataca"}, c.Holder)
+	assert.Equal(t, "CN=UANATACA CA2 2021,OU=TSP-UANATACA,O=UANATACA S.A.,L=Barcelona,C=ES,2.5.4.97=VATES-A66721499", c.Issuer)
 }
 
 func TestSecurityDataUnaffectedByUanatacaSubjectAttribute(t *testing.T) {

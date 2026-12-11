@@ -19,6 +19,8 @@ jobs:
       - uses: actions/setup-go@v7.1.0
         with:
           go-version: ${{ matrix.go }}
+          # Always the newest patch release: security fixes of the standard library.
+          check-latest: true
       - name: Install xmllint
         run: sudo apt-get update && sudo apt-get install -y libxml2-utils
       - name: gofmt
